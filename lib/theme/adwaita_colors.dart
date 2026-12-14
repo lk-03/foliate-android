@@ -63,20 +63,20 @@ class AdwaitaColors {
   /// Libadwaita warning orange
   static const Color libadwaitaOrange = Color(0xFFFF7800);
 
-  /// Warm Terracotta primary editorial accent from Apple Books reference
-  static const Color terracottaAccent = Color(0xFFC2410C);
+  /// Warm Muted Terracotta primary editorial accent
+  static const Color terracottaAccent = Color(0xFFA8542C);
 
-  /// Warm Terracotta for Dark mode (Stitch #f97316)
-  static const Color terracottaDark = Color(0xFFF97316);
+  /// Calm desaturated Terracotta for Dark mode (WCAG AA >= 4.5:1 on slate/black)
+  static const Color terracottaDark = Color(0xFFD67D4F);
 
-  /// Warm Terracotta for Light mode
-  static const Color terracottaLight = Color(0xFFC2410C);
+  /// Warm muted Terracotta for Light mode (WCAG AA >= 4.5:1 on white/light bg)
+  static const Color terracottaLight = Color(0xFFA8542C);
 
   /// Warm Terracotta / Warm Paper tone
-  static const Color warmTerracotta = Color(0xFFC6782E);
+  static const Color warmTerracotta = Color(0xFFB56E39);
 
-  /// Burnished Amber for streak flame and habit progress ring
-  static const Color amberStreak = Color(0xFFD97706);
+  /// Softened Amber for streak flame and habit progress ring
+  static const Color amberStreak = Color(0xFFC98236);
 
   // --- Reader Background Themes ---
   /// Day Theme (Light)
@@ -99,108 +99,90 @@ class AdwaitaColors {
   static const Color readerBlackText = Color(0xFFD1D1D6);
   static const Color readerBlackSurface = Color(0xFF161616);
 
-  // --- Foliate Reading Themes Curated for Warm Terracotta / Amber Palette ---
+  // --- 4 Curated Reading Surfaces (WCAG AA >= 4.5:1 text & link contrast) ---
   static const List<FoliateThemePreset> foliateThemes = [
     FoliateThemePreset(
-      id: 'default',
-      label: 'Default',
-      lightBg: Color(0xFFFFFFFF),
+      id: 'day',
+      label: 'Paper Light',
+      lightBg: readerDayBg,
       lightText: Color(0xFF1A1A1A),
-      darkBg: Color(0xFF1E1D1B),
-      darkText: Color(0xFFEDEDED),
+      darkBg: readerDayBg,
+      darkText: Color(0xFF1A1A1A),
     ),
     FoliateThemePreset(
       id: 'sepia',
-      label: 'Calm Sepia',
-      lightBg: Color(0xFFF8F1E5),
+      label: 'Warm Sepia',
+      lightBg: readerSepiaBg,
       lightText: Color(0xFF4D3826),
-      darkBg: Color(0xFF24201C),
-      darkText: Color(0xFFD4C5B0),
-    ),
-    FoliateThemePreset(
-      id: 'solarized',
-      label: 'Warm Cream',
-      lightBg: Color(0xFFFDF6E3),
-      lightText: Color(0xFF5F4B32),
-      darkBg: Color(0xFF211E1B),
-      darkText: Color(0xFFD9CEC2),
+      darkBg: readerSepiaBg,
+      darkText: Color(0xFF4D3826),
     ),
     FoliateThemePreset(
       id: 'night',
-      label: 'Quiet Black',
-      lightBg: Color(0xFF1E1D1B),
+      label: 'Slate Dark',
+      lightBg: readerNightBg,
       lightText: Color(0xFFEDEDED),
-      darkBg: Color(0xFF1E1D1B),
+      darkBg: readerNightBg,
       darkText: Color(0xFFEDEDED),
     ),
     FoliateThemePreset(
       id: 'black',
-      label: 'Contrast Black',
-      lightBg: Color(0xFF000000),
-      lightText: Color(0xFFD1D1D6),
-      darkBg: Color(0xFF000000),
-      darkText: Color(0xFFD1D1D6),
-    ),
-    FoliateThemePreset(
-      id: 'gray',
-      label: 'Gray',
-      lightBg: Color(0xFFF0F0F0),
-      lightText: Color(0xFF202020),
-      darkBg: Color(0xFF2E2E2E),
-      darkText: Color(0xFFD8D8D8),
-    ),
-    FoliateThemePreset(
-      id: 'gruvbox',
-      label: 'Gruvbox',
-      lightBg: Color(0xFFFBF1C7),
-      lightText: Color(0xFF3C3836),
-      darkBg: Color(0xFF282828),
-      darkText: Color(0xFFEBDBB2),
-    ),
-    FoliateThemePreset(
-      id: 'nord',
-      label: 'Nord',
-      lightBg: Color(0xFFECEFF4),
-      lightText: Color(0xFF2E3440),
-      darkBg: Color(0xFF2E3440),
-      darkText: Color(0xFFECEFF4),
+      label: 'True AMOLED',
+      lightBg: readerBlackBg,
+      lightText: readerBlackText,
+      darkBg: readerBlackBg,
+      darkText: readerBlackText,
     ),
   ];
+
+  /// Maps legacy theme IDs onto one of the 4 curated surfaces.
+  static String _normalizeThemeId(String themeId, bool isDarkMode) {
+    switch (themeId.toLowerCase()) {
+      case 'day':
+      case 'light':
+        return 'day';
+      case 'sepia':
+      case 'warm':
+      case 'solarized':
+        return 'sepia';
+      case 'black':
+      case 'contrast':
+        return 'black';
+      case 'night':
+      case 'gray':
+      case 'grey':
+      case 'gruvbox':
+      case 'nord':
+        return 'night';
+      case 'default':
+      case 'defaulttheme':
+      default:
+        return isDarkMode ? 'night' : 'day';
+    }
+  }
 
   /// Returns the theme-specific accent color for the reader HUD and controls,
   /// tuned so inline links and accents maintain WCAG AA (>= 4.5:1) contrast on
   /// every reading surface while preserving the warm editorial aesthetic.
   static Color getThemeAccent(String themeId, bool isDarkMode) {
-    switch (themeId.toLowerCase()) {
+    switch (_normalizeThemeId(themeId, isDarkMode)) {
       case 'sepia':
-      case 'warm':
-      case 'solarized':
-        return isDarkMode ? const Color(0xFFE09145) : const Color(0xFF9A4D16);
+        return const Color(0xFF9A4D16);
       case 'black':
-      case 'contrast':
         return amberStreak;
-      case 'gruvbox':
-        return isDarkMode ? const Color(0xFFE5A93B) : const Color(0xFF8F4B00);
       case 'night':
         return terracottaDark;
       case 'day':
-      case 'light':
-        return terracottaLight;
-      case 'nord':
-        return isDarkMode ? const Color(0xFF88C0D0) : const Color(0xFF1F5A9E);
-      case 'gray':
-      case 'grey':
-      case 'default':
-      case 'defaulttheme':
       default:
-        return isDarkMode ? terracottaDark : terracottaLight;
+        return terracottaLight;
     }
   }
 
   /// Returns the background color for a given theme preset
   static Color getReaderBgColor(String themeId, bool isDarkMode) {
+    final normalized = _normalizeThemeId(themeId, isDarkMode);
     for (final theme in foliateThemes) {
-      if (theme.id.toLowerCase() == themeId.toLowerCase()) {
+      if (theme.id == normalized) {
         return theme.bg(isDarkMode);
       }
     }
@@ -209,8 +191,9 @@ class AdwaitaColors {
 
   /// Returns the foreground text color for a given theme preset
   static Color getReaderFgColor(String themeId, bool isDarkMode) {
+    final normalized = _normalizeThemeId(themeId, isDarkMode);
     for (final theme in foliateThemes) {
-      if (theme.id.toLowerCase() == themeId.toLowerCase()) {
+      if (theme.id == normalized) {
         return theme.text(isDarkMode);
       }
     }

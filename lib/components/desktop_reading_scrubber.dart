@@ -85,8 +85,7 @@ class _DesktopReadingScrubberState extends State<DesktopReadingScrubber> {
       final mins = (widget.location!.timeLeftSectionSeconds! / 60).round();
       return mins < 60 ? '$mins mins' : '${(mins / 60).toStringAsFixed(1)} hrs';
     }
-    // Realistic fallback based on total sections & percentage
-    return '25 mins';
+    return '--';
   }
 
   String _getTimeLeftBook() {
@@ -95,20 +94,22 @@ class _DesktopReadingScrubberState extends State<DesktopReadingScrubber> {
       final mins = (widget.location!.timeLeftBookSeconds! / 60).round();
       return mins < 60 ? '$mins mins' : '${(mins / 60).toStringAsFixed(1)} hrs';
     }
-    // Realistic fallback estimate
-    final rem = ((100.0 - widget.percentage) * 1.5).round().clamp(5, 999);
-    return rem < 60 ? '$rem mins' : '${(rem / 60).toStringAsFixed(1)} hrs';
+    return '--';
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).extension<FoliateThemeColors>() ??
         FoliateThemeColors.dark;
+    final onAccent =
+        ThemeData.estimateBrightnessForColor(widget.accentColor) == Brightness.dark
+            ? Colors.white
+            : Colors.black;
 
-    final totalLoc = widget.location?.totalLocations ?? 1206;
-    final currSec = widget.location?.currentSection ?? 56;
-    final totalSec = widget.location?.totalSections ?? 57;
-    final cfi = widget.location?.cfi ?? 'epubcfi(/6/112!/4/2)';
+    final totalLoc = widget.location?.totalLocations;
+    final currSec = widget.location?.currentSection;
+    final totalSec = widget.location?.totalSections;
+    final cfi = widget.location?.cfi;
 
     return Stack(
       clipBehavior: Clip.none,
@@ -153,7 +154,7 @@ class _DesktopReadingScrubberState extends State<DesktopReadingScrubber> {
                                 Text(
                                   'Time Left in Section',
                                   style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w500,
                                     color: colors.textSecondary,
                                   ),
@@ -183,7 +184,7 @@ class _DesktopReadingScrubberState extends State<DesktopReadingScrubber> {
                                 Text(
                                   'Time Left in Book',
                                   style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w500,
                                     color: colors.textSecondary,
                                   ),
@@ -262,7 +263,7 @@ class _DesktopReadingScrubberState extends State<DesktopReadingScrubber> {
                               ),
                               const SizedBox(width: 8),
                               Text(
-                                'of $totalLoc',
+                                'of ${totalLoc ?? '--'}',
                                 style: TextStyle(
                                   fontSize: 12,
                                   color: colors.textSecondary,
@@ -270,76 +271,77 @@ class _DesktopReadingScrubberState extends State<DesktopReadingScrubber> {
                               ),
                             ],
                           ),
-                          const SizedBox(height: 10),
-
-                          // Identifier Row
-                          Row(
-                            children: [
-                              SizedBox(
-                                width: 75,
-                                child: Text(
-                                  'Identifier',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: colors.textSecondary,
+                          if (cfi != null && cfi.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            // Identifier Row
+                            Row(
+                              children: [
+                                SizedBox(
+                                  width: 75,
+                                  child: Text(
+                                    'Identifier',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: colors.textSecondary,
+                                    ),
                                   ),
                                 ),
-                              ),
-                              Expanded(
-                                child: Container(
-                                  height: 30,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: colors.inputBackground,
-                                    borderRadius: BorderRadius.circular(6),
-                                    border: Border.all(color: colors.border),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          cfi,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontFamily: 'monospace',
-                                            color: colors.textSecondary,
-                                          ),
-                                        ),
-                                      ),
-                                      InkWell(
-                                        onTap: () {
-                                          Clipboard.setData(
-                                            ClipboardData(text: cfi),
-                                          );
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            const SnackBar(
-                                              content: Text(
-                                                'Identifier copied to clipboard',
-                                              ),
-                                              duration: Duration(seconds: 1),
+                                Expanded(
+                                  child: Container(
+                                    height: 30,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: colors.inputBackground,
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(color: colors.border),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            cfi,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontFamily: 'monospace',
+                                              color: colors.textSecondary,
                                             ),
-                                          );
-                                        },
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(2.0),
-                                          child: Icon(
-                                            Icons.copy_rounded,
-                                            size: 14,
-                                            color: colors.textSecondary,
                                           ),
                                         ),
-                                      ),
-                                    ],
+                                        InkWell(
+                                          onTap: () {
+                                            Clipboard.setData(
+                                              ClipboardData(text: cfi),
+                                            );
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              const SnackBar(
+                                                content: Text(
+                                                  'Identifier copied to clipboard',
+                                                ),
+                                                duration: Duration(seconds: 1),
+                                              ),
+                                            );
+                                          },
+                                          child: Padding(
+                                            padding: const EdgeInsets.all(2.0),
+                                            child: Icon(
+                                              Icons.copy_rounded,
+                                              size: 14,
+                                              color: colors.textSecondary,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
+                              ],
+                            ),
+                          ],
                           const SizedBox(height: 10),
 
                           // Section Row
@@ -366,7 +368,7 @@ class _DesktopReadingScrubberState extends State<DesktopReadingScrubber> {
                                 ),
                                 alignment: Alignment.center,
                                 child: Text(
-                                  '$currSec',
+                                  currSec != null ? '$currSec' : '--',
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
@@ -376,7 +378,7 @@ class _DesktopReadingScrubberState extends State<DesktopReadingScrubber> {
                               ),
                               const SizedBox(width: 8),
                               Text(
-                                'of $totalSec',
+                                'of ${totalSec ?? '--'}',
                                 style: TextStyle(
                                   fontSize: 12,
                                   color: colors.textSecondary,
@@ -510,7 +512,7 @@ class _DesktopReadingScrubberState extends State<DesktopReadingScrubber> {
                           fontSize: 12,
                           fontWeight: FontWeight.bold,
                           color: _isPopoverOpen
-                              ? Colors.black
+                              ? onAccent
                               : colors.textPrimary,
                         ),
                       ),
@@ -521,7 +523,7 @@ class _DesktopReadingScrubberState extends State<DesktopReadingScrubber> {
                             : Icons.arrow_drop_up_rounded,
                         size: 16,
                         color: _isPopoverOpen
-                            ? Colors.black
+                            ? onAccent
                             : colors.textPrimary,
                       ),
                     ],

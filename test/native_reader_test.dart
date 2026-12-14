@@ -12,7 +12,6 @@ import 'package:foliate/reader/native/epub_css_parser.dart';
 import 'package:foliate/reader/native/epub_isolate_loader.dart';
 import 'package:foliate/reader/native/native_page_view.dart';
 import 'package:foliate/reader/native/native_paginator.dart';
-import 'package:foliate/reader/native/page_curl_transition.dart';
 import 'package:foliate/reader/reader.dart';
 import 'package:foliate/screens/reader_screen.dart';
 import 'package:foliate/services/services.dart';
@@ -549,7 +548,7 @@ void main() {
       await engine.openBook(
         ReaderBookSource(book: book, bytes: epubBytes),
         initialSettings: const ReaderSettings(
-          pageAnimationMode: PageAnimationMode.curlShader,
+          pageAnimationMode: PageAnimationMode.fade,
         ),
       );
 
@@ -565,8 +564,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Uses RepaintPageCurlHost for curlShader mode
-      expect(find.byType(RepaintPageCurlHost), findsOneWidget);
+      // Uses AnimatedSwitcher + ReaderTapZoneOverlay for Cross-Fade mode
+      expect(find.byType(AnimatedSwitcher), findsOneWidget);
+      expect(find.byType(ReaderTapZoneOverlay), findsOneWidget);
       expect(find.textContaining('Inspect full table (4 cols)'), findsOneWidget);
 
       // Tap wide table action -> opens scrollable modal sheet
@@ -609,8 +609,42 @@ void main() {
       expect(find.text('Opening book...'), findsNothing);
       expect(find.byType(SelectionArea), findsOneWidget);
       expect(find.byType(PageView), findsOneWidget);
-      // Mobile default renders ReaderPageSliderBar even when legacy settings had showPageSlider: false
+      // Controls start hidden on initial book open
+      expect(find.byType(ReaderTopBar), findsNothing);
+      expect(find.byType(ReaderPageSliderBar), findsNothing);
+
+      // Tapping center over prose/SelectionArea toggles unified ReaderTopBar + ReaderPageSliderBar
+      await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(ReaderTopBar), findsOneWidget);
       expect(find.byType(ReaderPageSliderBar), findsOneWidget);
+    });
+
+    testWidgets('ReaderTapZoneOverlay toggles HUD even when tapping text inside SelectionArea', (tester) async {
+      bool hudToggled = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AdwaitaTheme.dark(),
+          home: Scaffold(
+            body: ReaderTapZoneOverlay(
+              onPreviousPage: () {},
+              onNextPage: () {},
+              onToggleHud: () => hudToggled = true,
+              child: SelectionArea(
+                child: const Center(
+                  child: Text('Tap directly on selectable EPUB prose.'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Tap directly on selectable EPUB prose.'));
+      await tester.pump();
+      expect(hudToggled, isTrue);
     });
 
     testWidgets('Chapter navigation persists progress and restores on reopen', (tester) async {
@@ -755,7 +789,8 @@ void main() {
       expect(highlightedStrings.join(), equals('repeat word'));
     });
 
-    test('All reading themes satisfy WCAG AA (>= 4.5:1) contrast for body text and link accents', () {
+    test('All 4 curated reading themes satisfy WCAG AA (>= 4.5:1) contrast for body text and link accents', () {
+      expect(AdwaitaColors.foliateThemes.length, equals(4));
       double contrastRatio(Color a, Color b) {
         final l1 = a.computeLuminance();
         final l2 = b.computeLuminance();
@@ -782,6 +817,37 @@ void main() {
           );
         }
       }
+    });
+
+    test('NativePaginator deterministically paginates CSS text-indent blocks without WidgetSpan crash', () {
+      const longText = 'This indented paragraph tests TextPainter layout determinism across page boundaries without WidgetSpan placeholders crashing. '
+          'Every repeated line should split cleanly on word boundaries without throwing null check exceptions inside TextPainter. ';
+      final chapter = EpubBlockParser.parse(
+        spineIndex: 0,
+        rawHtml: '<html><body><p style="text-indent: 24px">${longText * 4}</p></body></html>',
+        href: 'ch1.xhtml',
+        archivePath: 'OEBPS/ch1.xhtml',
+        defaultTitle: 'Indented Chapter',
+      );
+      expect(chapter.blocks.first, isA<EpubTextBlock>());
+      expect((chapter.blocks.first as EpubTextBlock).css.textIndent, equals(24.0));
+
+      final layout1 = NativePaginator.paginateChapter(
+        chapter: chapter,
+        settings: const ReaderSettings(fontSize: 18.0, lineHeight: 1.5),
+        contentSize: const Size(260, 140),
+        accentColor: AdwaitaColors.terracottaDark,
+      );
+      final layout2 = NativePaginator.paginateChapter(
+        chapter: chapter,
+        settings: const ReaderSettings(fontSize: 18.0, lineHeight: 1.5),
+        contentSize: const Size(260, 140),
+        accentColor: AdwaitaColors.terracottaDark,
+      );
+
+      expect(layout1.pages.length, greaterThanOrEqualTo(2));
+      expect(layout1.pages.length, equals(layout2.pages.length));
+      expect(layout1.pages.first.cfi, equals(layout2.pages.first.cfi));
     });
   });
 }

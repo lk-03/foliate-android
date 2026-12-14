@@ -59,35 +59,67 @@ class _YearlyBooksReadSectionState extends State<YearlyBooksReadSection> {
     }
   }
 
-  List<Book> _getFinishedBooks() {
+  List<({Book book, bool isFinished})> _getYearBooks() {
     final hashes = widget.habits.getFinishedBooksForYear(_selectedYear);
-    final result = <Book>[];
+    final finished = <Book>[];
 
     // 1. Add books matching hashes explicitly recorded in ReadingHabits
     for (final hash in hashes) {
       final book = widget.books.where((b) => b.hash == hash).firstOrNull;
-      if (book != null && !result.any((b) => b.hash == book.hash)) {
-        result.add(book);
+      if (book != null && !finished.any((b) => b.hash == book.hash)) {
+        finished.add(book);
       }
     }
 
     // 2. Also include any book in the library completed (>= 99%) whose read date matches _selectedYear
     for (final b in widget.books) {
-      if (b.progressFraction >= 0.99 && !result.any((r) => r.hash == b.hash)) {
+      if (b.progressFraction >= 0.99 && !finished.any((r) => r.hash == b.hash)) {
         final timestamp = (b.lastReadAt != null && b.lastReadAt! > 0)
             ? b.lastReadAt!
             : b.addedAt;
         if (timestamp > 0) {
           final bookYear = DateTime.fromMillisecondsSinceEpoch(timestamp).year;
           if (bookYear == _selectedYear) {
-            result.add(b);
+            finished.add(b);
           }
         }
       }
     }
 
-    return result;
+    final items = <({Book book, bool isFinished})>[
+      for (final b in finished) (book: b, isFinished: true),
+    ];
+
+    // 3. For the current year, also show currently reading books in grayscale
+    // with a top-to-bottom color progress fill.
+    if (_selectedYear == _currentYear) {
+      final reading = widget.books
+          .where(
+            (b) =>
+                b.progressFraction > 0 &&
+                b.progressFraction < 0.99 &&
+                !finished.any((f) => f.hash == b.hash),
+          )
+          .toList()
+        ..sort((a, b) {
+          final aTime = a.lastReadAt ?? a.updatedAt ?? a.addedAt;
+          final bTime = b.lastReadAt ?? b.updatedAt ?? b.addedAt;
+          return bTime.compareTo(aTime);
+        });
+      for (final b in reading) {
+        items.add((book: b, isFinished: false));
+      }
+    }
+
+    return items;
   }
+
+  static const ColorFilter _grayscaleFilter = ColorFilter.matrix(<double>[
+    0.2126, 0.7152, 0.0722, 0, 0,
+    0.2126, 0.7152, 0.0722, 0, 0,
+    0.2126, 0.7152, 0.0722, 0, 0,
+    0,      0,      0,      1, 0,
+  ]);
 
   @override
   Widget build(BuildContext context) {
@@ -95,12 +127,17 @@ class _YearlyBooksReadSectionState extends State<YearlyBooksReadSection> {
         FoliateThemeColors.dark;
     final primaryAccent = Theme.of(context).colorScheme.primary;
 
-    final finishedBooks = _getFinishedBooks();
+    final yearBooks = _getYearBooks();
+    final finishedCount = yearBooks.where((e) => e.isFinished).length;
+    final readingCount = yearBooks.length - finishedCount;
     final isCurrent = _selectedYear == _currentYear;
     final sectionTitle =
         isCurrent ? 'Books Read This Year' : 'Books Read in $_selectedYear';
-    final countSubtitle =
-        '${finishedBooks.length} ${finishedBooks.length == 1 ? 'book' : 'books'} finished';
+    final finishedLabel =
+        '$finishedCount ${finishedCount == 1 ? 'book' : 'books'} finished';
+    final countSubtitle = readingCount > 0
+        ? '$finishedLabel · $readingCount reading'
+        : finishedLabel;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -199,18 +236,23 @@ class _YearlyBooksReadSectionState extends State<YearlyBooksReadSection> {
 
         const SizedBox(height: 14),
 
-        // Body: Finished Books Carousel or Apple Books-Style Clean Empty State
-        if (finishedBooks.isNotEmpty)
+        // Body: Books Carousel or Apple Books-Style Clean Empty State
+        if (yearBooks.isNotEmpty)
           SizedBox(
             height: 236,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               physics: const BouncingScrollPhysics(),
-              itemCount: finishedBooks.length,
+              itemCount: yearBooks.length,
               separatorBuilder: (_, _) => const SizedBox(width: 14),
               itemBuilder: (context, idx) {
-                final book = finishedBooks[idx];
-                return _buildFinishedBookCard(book, colors, primaryAccent);
+                final entry = yearBooks[idx];
+                return _buildYearBookCard(
+                  entry.book,
+                  isFinished: entry.isFinished,
+                  colors: colors,
+                  primaryAccent: primaryAccent,
+                );
               },
             ),
           )
@@ -220,11 +262,48 @@ class _YearlyBooksReadSectionState extends State<YearlyBooksReadSection> {
     );
   }
 
-  Widget _buildFinishedBookCard(
+  Widget _buildCoverArt(
     Book book,
     FoliateThemeColors colors,
     Color primaryAccent,
   ) {
+    if (book.coverUri != null && File(book.coverUri!).existsSync()) {
+      return Image.file(
+        File(book.coverUri!),
+        fit: BoxFit.cover,
+      );
+    }
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            colors.surfaceCard,
+            colors.inputBackground,
+          ],
+        ),
+      ),
+      child: Center(
+        child: Icon(
+          Icons.auto_stories_rounded,
+          size: 28,
+          color: primaryAccent.withValues(alpha: 0.7),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildYearBookCard(
+    Book book, {
+    required bool isFinished,
+    required FoliateThemeColors colors,
+    required Color primaryAccent,
+  }) {
+    final coverArt = _buildCoverArt(book, colors, primaryAccent);
+    final progress = book.progressFraction.clamp(0.0, 1.0);
+
     return SizedBox(
       width: 120,
       child: Material(
@@ -236,7 +315,8 @@ class _YearlyBooksReadSectionState extends State<YearlyBooksReadSection> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Tactile 2:3 Cover with Finished Checkmark Badge
+              // Tactile 2:3 Cover: full color if finished, or grayscale with
+              // top-to-bottom color progress fill while currently reading.
               AspectRatio(
                 aspectRatio: 2 / 3,
                 child: Container(
@@ -263,34 +343,55 @@ class _YearlyBooksReadSectionState extends State<YearlyBooksReadSection> {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      // Book Cover Image or Fallback Gradient
-                      if (book.coverUri != null &&
-                          File(book.coverUri!).existsSync())
-                        Image.file(
-                          File(book.coverUri!),
-                          fit: BoxFit.cover,
-                        )
-                      else
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: [
-                                colors.surfaceCard,
-                                colors.inputBackground,
-                              ],
-                            ),
-                          ),
-                          child: Center(
-                            child: Icon(
-                              Icons.auto_stories_rounded,
-                              size: 28,
-                              color: primaryAccent.withValues(alpha: 0.6),
-                            ),
+                      if (isFinished)
+                        coverArt
+                      else ...[
+                        // Grayscale base cover
+                        ColorFiltered(
+                          colorFilter: _grayscaleFilter,
+                          child: Opacity(
+                            opacity: 0.75,
+                            child: coverArt,
                           ),
                         ),
+                        // Top-to-bottom color reveal matched to reading progress
+                        if (progress > 0)
+                          LayoutBuilder(
+                            builder: (context, constraints) {
+                              final fillHeight =
+                                  constraints.maxHeight * progress;
+                              return Stack(
+                                children: [
+                                  Align(
+                                    alignment: Alignment.topCenter,
+                                    child: ClipRect(
+                                      child: SizedBox(
+                                        width: constraints.maxWidth,
+                                        height: fillHeight,
+                                        child: OverflowBox(
+                                          alignment: Alignment.topCenter,
+                                          minWidth: constraints.maxWidth,
+                                          maxWidth: constraints.maxWidth,
+                                          minHeight: constraints.maxHeight,
+                                          maxHeight: constraints.maxHeight,
+                                          child: coverArt,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  Positioned(
+                                    top: (fillHeight - 1.5)
+                                        .clamp(0.0, constraints.maxHeight - 2),
+                                    left: 0,
+                                    right: 0,
+                                    height: 2,
+                                    child: ColoredBox(color: primaryAccent),
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                      ],
 
                       // Spine Shadow Overlay
                       Positioned(
@@ -312,30 +413,54 @@ class _YearlyBooksReadSectionState extends State<YearlyBooksReadSection> {
                         ),
                       ),
 
-                      // Completed Badge (top-right checkmark circle)
-                      Positioned(
-                        top: 6,
-                        right: 6,
-                        child: Container(
-                          padding: const EdgeInsets.all(3),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF2E7D32),
-                            shape: BoxShape.circle,
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.3),
-                                blurRadius: 4,
-                                offset: const Offset(0, 1),
-                              ),
-                            ],
+                      // Completed Checkmark Badge OR In-Progress Percentage Pill
+                      if (isFinished)
+                        Positioned(
+                          top: 6,
+                          right: 6,
+                          child: Container(
+                            padding: const EdgeInsets.all(3),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF2E7D32),
+                              shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.3),
+                                  blurRadius: 4,
+                                  offset: const Offset(0, 1),
+                                ),
+                              ],
+                            ),
+                            child: const Icon(
+                              Icons.check_rounded,
+                              size: 13,
+                              color: Colors.white,
+                            ),
                           ),
-                          child: const Icon(
-                            Icons.check_rounded,
-                            size: 13,
-                            color: Colors.white,
+                        )
+                      else
+                        Positioned(
+                          top: 6,
+                          right: 6,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.68),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              '${book.displayPercentage}%',
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
                           ),
                         ),
-                      ),
                     ],
                   ),
                 ),

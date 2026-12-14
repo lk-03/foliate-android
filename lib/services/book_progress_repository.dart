@@ -107,6 +107,8 @@ abstract class BookProgressRepository {
 
   Future<ReaderSettings> getBookSettings(String bookHash);
   Future<void> saveBookSettings(String bookHash, ReaderSettings settings);
+  Future<ReaderSettings> resetBookSettingsToDefault(String bookHash) async =>
+      const ReaderSettings();
 
   Future<List<Annotation>> getAnnotations(String bookHash);
   Future<void> saveAnnotation(Annotation annotation);
@@ -162,6 +164,10 @@ class SharedPreferencesBookProgressRepository implements BookProgressRepository 
   @override
   Future<void> saveBookSettings(String bookHash, ReaderSettings settings) =>
       _storage.saveBookSettings(bookHash, settings);
+
+  @override
+  Future<ReaderSettings> resetBookSettingsToDefault(String bookHash) =>
+      _storage.resetBookSettingsToDefault(bookHash);
 
   @override
   Future<List<Annotation>> getAnnotations(String bookHash) async {

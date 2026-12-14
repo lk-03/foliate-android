@@ -1,16 +1,12 @@
 export 'annotation.dart';
 export 'book.dart';
 export 'bookmark.dart';
-export 'catalog.dart';
 export 'reader_settings.dart';
 export 'reading_location.dart';
 export 'search_result.dart';
 export 'toc_item.dart';
 export 'curated_book.dart';
 export 'reading_habits.dart';
-export 'catalog_book.dart';
-export 'opds_feed.dart';
-export 'download_task.dart';
 export 'reading_niche.dart';
 export 'app_update_info.dart';
 export 'two_page_spread.dart';

@@ -201,43 +201,7 @@ void main() {
     });
   });
 
-  group('HomeScreen & ProfileScreen personalization integration', () {
-    testWidgets('HomeScreen renders Customize action and Edit Niches chip', (
-      WidgetTester tester,
-    ) async {
-      tester.view.physicalSize = const Size(1280, 2000);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
-
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData.dark().copyWith(
-            extensions: [FoliateThemeColors.dark],
-          ),
-          home: Scaffold(
-            body: HomeScreen(
-              books: const [],
-              onNavigateToLibrary: () {},
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('Explore Horizons'), findsOneWidget);
-      expect(find.text('Customize'), findsOneWidget);
-      expect(find.text('Edit Niches'), findsOneWidget);
-
-      // Tapping Customize opens NicheSelectorSheet
-      await tester.tap(find.text('Customize'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Reading Tastes & Niches'), findsOneWidget);
-    });
-
+  group('ProfileScreen personalization integration', () {
     testWidgets('ProfileScreen renders Reading Tastes & Niches preference tile', (
       WidgetTester tester,
     ) async {

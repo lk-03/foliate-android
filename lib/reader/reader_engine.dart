@@ -38,6 +38,10 @@ class ReaderTextSelection {
   final String? quotePrefix;
   final String? quoteSuffix;
 
+  /// Normalized vertical position in the viewport (`0.0` top .. `1.0` bottom)
+  /// used to dock the annotation toolbar away from the selected lines.
+  final double? anchorYFraction;
+
   const ReaderTextSelection({
     required this.text,
     this.cfi,
@@ -46,6 +50,7 @@ class ReaderTextSelection {
     this.endCharOffset,
     this.quotePrefix,
     this.quoteSuffix,
+    this.anchorYFraction,
   });
 
   @override
@@ -57,11 +62,18 @@ class ReaderTextSelection {
           cfi == other.cfi &&
           chapterIndex == other.chapterIndex &&
           startCharOffset == other.startCharOffset &&
-          endCharOffset == other.endCharOffset;
+          endCharOffset == other.endCharOffset &&
+          anchorYFraction == other.anchorYFraction;
 
   @override
-  int get hashCode =>
-      Object.hash(text, cfi, chapterIndex, startCharOffset, endCharOffset);
+  int get hashCode => Object.hash(
+        text,
+        cfi,
+        chapterIndex,
+        startCharOffset,
+        endCharOffset,
+        anchorYFraction,
+      );
 }
 
 /// Abstract seam decoupling reader UI, state management, highlights, TTS, and

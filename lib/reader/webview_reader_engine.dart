@@ -1,9 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import '../components/page_curl_painter.dart';
+import '../components/reader_hud_controls.dart';
 import '../models/models.dart';
-import '../theme/adwaita_colors.dart';
 import 'reader_bridge.dart';
 import 'reader_engine.dart';
 import 'reader_webview.dart';
@@ -419,23 +418,11 @@ class FoliateWebViewReaderEngine implements ReaderEngine {
 
   @override
   Widget buildView(BuildContext context) {
-    final readerBg = AdwaitaColors.getReaderBgColor(
-      _settings.theme.id,
-      _settings.isDarkMode,
-    );
-    final readerFg = AdwaitaColors.getReaderFgColor(
-      _settings.theme.id,
-      _settings.isDarkMode,
-    );
-
-    return PageCurlOverlay(
-      enabled: true,
-      settings: _settings,
-      backgroundColor: readerBg,
-      textColor: readerFg,
+    return ReaderTapZoneOverlay(
+      enableSwipe: true,
+      onPreviousPage: () => previousPage(),
       onNextPage: () => nextPage(),
-      onPrevPage: () => previousPage(),
-      onToggleHUD: () {
+      onToggleHud: () {
         if (!_toggleControlsController.isClosed) {
           _toggleControlsController.add(null);
         }

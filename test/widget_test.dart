@@ -53,7 +53,7 @@ void main() {
     expect(find.text('Reading'), findsWidgets);
     expect(find.text('Favorites'), findsWidgets);
     expect(find.text('A Little Life'), findsWidgets);
-    expect(find.text('Add Book'), findsOneWidget);
+    expect(find.byIcon(Icons.add_rounded), findsOneWidget);
 
     // Tap Settings gear in top bar
     await tester.tap(find.byIcon(Icons.settings_outlined));
@@ -67,41 +67,15 @@ void main() {
     await tester.tapAt(const Offset(20, 20));
     await tester.pumpAndSettle();
 
-    // Verify all 5 NavigationBar destinations are present
+    // Verify all 3 NavigationBar destinations are present
     expect(find.text('Home'), findsWidgets);
     expect(find.text('Library'), findsWidgets);
-    expect(find.text('Explore'), findsWidgets);
-    expect(find.text('Annotations'), findsWidgets);
-    expect(find.text('Profile'), findsWidgets);
+    expect(find.text('Highlights'), findsWidgets);
 
-    // Tap Explore tab in NavigationBar
-    await tester.tap(find.text('Explore'));
+    // Tap Highlights tab in NavigationBar
+    await tester.tap(find.text('Highlights').last);
     await tester.pumpAndSettle();
-    expect(find.text('Available Libraries (${Catalog.defaultCatalogs.length})'), findsOneWidget);
-    expect(find.text('Project Gutenberg'), findsWidgets);
-
-    // Tap Profile tab in NavigationBar
-    await tester.tap(find.text('Profile'));
-    await tester.pumpAndSettle();
-    expect(find.text('Reading Metrics'), findsOneWidget);
-    expect(find.text('2026 Reading Challenge'), findsOneWidget);
-
-    // Scroll down in Profile ListView to reveal lower cards
-    await tester.scrollUntilVisible(
-      find.text('Weekly Consistency'),
-      50.0,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Weekly Consistency'), findsOneWidget);
-
-    await tester.scrollUntilVisible(
-      find.text('Folio Sync Active'),
-      50.0,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Folio Sync Active'), findsOneWidget);
+    expect(find.text('Highlights'), findsWidgets);
   });
 
   testWidgets('AppLogo renders correctly with black gradient tile', (WidgetTester tester) async {
@@ -123,14 +97,14 @@ void main() {
   });
 
 
-  testWidgets('ReaderLayoutSheet controls and stepper test', (WidgetTester tester) async {
+  testWidgets('ReaderAppearanceSheet unified themes, margins, and transitions test', (WidgetTester tester) async {
     ReaderSettings currentSettings = const ReaderSettings();
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData.dark(),
+        theme: AdwaitaTheme.dark(),
         home: Scaffold(
-          body: ReaderLayoutSheet(
+          body: ReaderAppearanceSheet(
             settings: currentSettings,
             onSettingsChanged: (newVal) => currentSettings = newVal,
           ),
@@ -139,50 +113,51 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Layout'), findsOneWidget);
+    expect(find.text('Appearance'), findsOneWidget);
+    expect(find.text('Paper Light'), findsOneWidget);
+    expect(find.text('Warm Sepia'), findsOneWidget);
+    expect(find.text('Slate Dark'), findsOneWidget);
+    expect(find.text('True AMOLED'), findsOneWidget);
+    expect(find.text('Typography & Spacing'), findsOneWidget);
     expect(find.text('Side Margins'), findsOneWidget);
-    expect(find.text('Hyphenation'), findsOneWidget);
-    expect(find.text('Page Animation & Transitions'), findsOneWidget);
-    expect(find.text('Slide'), findsOneWidget);
-    expect(find.text('Curl'), findsOneWidget);
-    expect(find.text('Scroll'), findsOneWidget);
-    expect(find.text('Fast'), findsOneWidget);
-    expect(find.text('Continuous Scrolled Mode'), findsOneWidget);
-    expect(find.text('Two Columns (Landscape)'), findsOneWidget);
-    expect(find.text('Pages Left'), findsOneWidget);
 
-    // Tap Curl animation chip
-    await tester.tap(find.text('Curl'));
+    // Tap Warm Sepia swatch
+    await tester.tap(find.text('Warm Sepia'));
     await tester.pumpAndSettle();
-    expect(currentSettings.pageAnimationMode, equals(PageAnimationMode.curlShader));
+    expect(currentSettings.theme, equals(ReaderThemeMode.sepia));
+    expect(currentSettings.isDarkMode, isFalse);
 
-    // Tap Fast animation chip
-    await tester.tap(find.text('Fast'));
+    // Scroll down to Reading Flow transitions
+    await tester.scrollUntilVisible(
+      find.text('Fade'),
+      50.0,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Fade'));
+    await tester.pumpAndSettle();
+    expect(currentSettings.pageAnimationMode, equals(PageAnimationMode.fade));
+
+    await tester.tap(find.text('Instant'));
     await tester.pumpAndSettle();
     expect(currentSettings.pageAnimationMode, equals(PageAnimationMode.none));
-
-    // Tap Slide animation chip
-    await tester.tap(find.text('Slide'));
-    await tester.pumpAndSettle();
-    expect(currentSettings.pageAnimationMode, equals(PageAnimationMode.slide));
   });
 
-  testWidgets('PageCurlOverlay renders child and triggers tap navigation', (WidgetTester tester) async {
+  testWidgets('ReaderTapZoneOverlay renders child and triggers 25/50/25 tap navigation', (WidgetTester tester) async {
     bool nextCalled = false;
     bool prevCalled = false;
     bool toggleHUDCalled = false;
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData.dark(),
+        theme: AdwaitaTheme.dark(),
         home: Scaffold(
-          body: PageCurlOverlay(
-            settings: const ReaderSettings(pageAnimationMode: PageAnimationMode.slide),
-            backgroundColor: Colors.black,
-            textColor: Colors.white,
+          body: ReaderTapZoneOverlay(
+            enableSwipe: true,
             onNextPage: () => nextCalled = true,
-            onPrevPage: () => prevCalled = true,
-            onToggleHUD: () => toggleHUDCalled = true,
+            onPreviousPage: () => prevCalled = true,
+            onToggleHud: () => toggleHUDCalled = true,
             child: const Center(child: Text('Book Content Page')),
           ),
         ),
@@ -192,46 +167,20 @@ void main() {
 
     expect(find.text('Book Content Page'), findsOneWidget);
 
-    // Tap right 28% -> Next Page
-    await tester.tapAt(const Offset(700, 300));
+    // Tap right 25% -> Next Page
+    await tester.tapAt(const Offset(750, 300));
     await tester.pumpAndSettle();
     expect(nextCalled, isTrue);
 
-    // Tap left 28% -> Prev Page
+    // Tap left 25% -> Prev Page
     await tester.tapAt(const Offset(50, 300));
     await tester.pumpAndSettle();
     expect(prevCalled, isTrue);
 
-    // Tap center 44% -> Toggle HUD
+    // Tap center 50% -> Toggle HUD
     await tester.tapAt(const Offset(400, 300));
     await tester.pumpAndSettle();
     expect(toggleHUDCalled, isTrue);
-  });
-
-  testWidgets('ReaderThemeCustomizeSheet live preview and font controls test', (WidgetTester tester) async {
-    ReaderSettings currentSettings = const ReaderSettings();
-
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData.dark(),
-        home: Scaffold(
-          body: ReaderThemeCustomizeSheet(
-            settings: currentSettings,
-            onSettingsChanged: (newVal) => currentSettings = newVal,
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.text('Customize Theme'), findsOneWidget);
-    expect(find.text('Aa'), findsWidgets);
-    expect(find.text('Font'), findsOneWidget);
-    expect(find.text('Override Publisher Font'), findsOneWidget);
-    expect(find.text('Bold Text'), findsOneWidget);
-    expect(find.text('Line Spacing'), findsOneWidget);
-    expect(find.text('Alignment'), findsOneWidget);
-    expect(find.text('Reset Typography'), findsOneWidget);
   });
 
   testWidgets('ReaderSearchSheet displays streaming results and responds to match taps',
@@ -383,77 +332,96 @@ void main() {
     expect(currentSize, equals(18.0));
   });
 
-  testWidgets('SilkRibbonBookmark renders and triggers toggle',
+  testWidgets('ReaderTopBar renders >= 48dp targets and invokes unified actions',
       (WidgetTester tester) async {
-    bool isBookmarked = false;
+    bool backed = false;
+    bool searched = false;
+    bool bookmarked = false;
+    bool tocOpened = false;
+    bool appearanceOpened = false;
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData.dark(),
+        theme: AdwaitaTheme.dark(),
         home: Scaffold(
-          body: Stack(
-            children: [
-              StatefulBuilder(
-                builder: (context, setState) {
-                  return SilkRibbonBookmark(
-                    isBookmarked: isBookmarked,
-                    onToggle: () {
-                      setState(() {
-                        isBookmarked = !isBookmarked;
-                      });
-                    },
-                  );
-                },
-              ),
-            ],
+          body: ReaderTopBar(
+            title: 'Chapter 3',
+            isBookmarked: false,
+            onBack: () => backed = true,
+            onSearch: () => searched = true,
+            onToggleBookmark: () => bookmarked = true,
+            onOpenToc: () => tocOpened = true,
+            onOpenAppearance: () => appearanceOpened = true,
           ),
         ),
       ),
     );
     await tester.pumpAndSettle();
 
-    expect(find.byType(SilkRibbonBookmark), findsOneWidget);
+    expect(find.text('Chapter 3'), findsOneWidget);
+    for (final box in tester.widgetList<IconButton>(find.byType(IconButton))) {
+      final minW = box.constraints?.minWidth ?? 48;
+      final minH = box.constraints?.minHeight ?? 48;
+      expect(minW, greaterThanOrEqualTo(48));
+      expect(minH, greaterThanOrEqualTo(48));
+    }
 
-    // Tap the bookmark ribbon trigger area
-    await tester.tap(find.byType(SilkRibbonBookmark));
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+    await tester.tap(find.byIcon(Icons.search_rounded));
+    await tester.tap(find.byIcon(Icons.bookmark_border_rounded));
+    await tester.tap(find.byIcon(Icons.format_list_bulleted_rounded));
+    await tester.tap(find.byIcon(Icons.tune_rounded));
     await tester.pumpAndSettle();
 
-    expect(isBookmarked, isTrue);
-
-    // Tap again to untoggle
-    await tester.tap(find.byType(SilkRibbonBookmark));
-    await tester.pumpAndSettle();
-
-    expect(isBookmarked, isFalse);
+    expect(backed, isTrue);
+    expect(searched, isTrue);
+    expect(bookmarked, isTrue);
+    expect(tocOpened, isTrue);
+    expect(appearanceOpened, isTrue);
   });
 
-  testWidgets('ReaderCloseButton renders with X mark and fires callback',
+  testWidgets('BookCard renders stripped cover, 3px progress bar, heart/pin markers, and title/author without percentage pills',
       (WidgetTester tester) async {
-    bool closed = false;
+    bool tapped = false;
+    bool longPressed = false;
+    final book = Book(
+      hash: 'card-1',
+      title: 'The Odyssey',
+      author: 'Homer',
+      percentage: 45.0,
+      isPinned: true,
+      isFavorite: true,
+      addedAt: 1000,
+    );
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData.dark(),
+        theme: AdwaitaTheme.dark(),
         home: Scaffold(
-          body: Stack(
-            children: [
-              ReaderCloseButton(
-                onClose: () => closed = true,
-              ),
-            ],
+          body: SizedBox(
+            width: 160,
+            height: 280,
+            child: BookCard(
+              book: book,
+              onTap: () => tapped = true,
+              onLongPress: () => longPressed = true,
+            ),
           ),
         ),
       ),
     );
     await tester.pumpAndSettle();
 
-    expect(find.byType(ReaderCloseButton), findsOneWidget);
-    expect(find.byIcon(Icons.close_rounded), findsOneWidget);
+    expect(find.text('The Odyssey'), findsWidgets);
+    expect(find.text('Homer'), findsOneWidget);
+    expect(find.text('45%'), findsNothing);
+    expect(find.byIcon(Icons.push_pin_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
 
-    await tester.tap(find.byType(ReaderCloseButton));
-    await tester.pumpAndSettle();
-
-    expect(closed, isTrue);
+    await tester.tap(find.byType(BookCard));
+    await tester.longPress(find.byType(BookCard));
+    expect(tapped, isTrue);
+    expect(longPressed, isTrue);
   });
 
   testWidgets('ReaderProgressIndicator renders and cycles through display types on tap',
@@ -526,127 +494,6 @@ void main() {
     expect(find.text('25%'), findsOneWidget);
   });
 
-  testWidgets('FloatingReaderCapsule renders menu icon and triggers tap',
-      (WidgetTester tester) async {
-    bool tapped = false;
-
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData.dark(),
-        home: Scaffold(
-          body: FloatingReaderCapsule(
-            onTap: () => tapped = true,
-            accentColor: const Color(0xFFC6782E),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.byType(FloatingReaderCapsule), findsOneWidget);
-    expect(find.byIcon(Icons.menu_rounded), findsOneWidget);
-
-    await tester.tap(find.byType(FloatingReaderCapsule));
-    await tester.pumpAndSettle();
-
-    expect(tapped, isTrue);
-  });
-
-  testWidgets('FloatingReaderMenu renders at 60% height and fires onClose on close button tap',
-      (WidgetTester tester) async {
-    bool closed = false;
-    bool layoutOpened = false;
-    bool stayAwakeToggled = false;
-    double? newBrightness;
-
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData.dark(),
-        home: Scaffold(
-          body: FloatingReaderMenu(
-            currentFontSize: 16.0,
-            onFontSizeChanged: (_) {},
-            progressPercentage: 42.0,
-            progressLabel: 'Page 12 of 240',
-            onScrubPercentage: (_) {},
-            onPrevPage: () {},
-            onNextPage: () {},
-            onClose: () => closed = true,
-            onOpenTOC: () {},
-            onOpenSearch: () {},
-            onOpenLayout: () => layoutOpened = true,
-            onOpenAppearance: () {},
-            brightness: 0.9,
-            onBrightnessChanged: (b) => newBrightness = b,
-            isOrientationLocked: false,
-            onToggleOrientation: () {},
-            progressDisplayType: ProgressDisplayType.pagesLeftInChapter,
-            onProgressDisplayTypeChanged: (_) {},
-            progressDisplayLocation: ProgressDisplayLocation.bottomCenter,
-            onProgressDisplayLocationChanged: (_) {},
-            showPageSlider: true,
-            onShowPageSliderChanged: (_) {},
-            quickActionsBar: true,
-            onQuickActionsBarChanged: (_) {},
-            currentTheme: ReaderThemeMode.sepia,
-            isDarkMode: false,
-            onThemeChanged: (theme, dark) {},
-            isStayAwake: false,
-            onToggleStayAwake: () => stayAwakeToggled = true,
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.byType(FloatingReaderMenu), findsOneWidget);
-    expect(find.text('Close'), findsOneWidget);
-    expect(find.byIcon(Icons.close_rounded), findsOneWidget);
-    expect(find.text('Sleep'), findsOneWidget);
-    expect(find.byIcon(Icons.remove_red_eye_outlined), findsOneWidget);
-    expect(find.text('Theme Palette'), findsOneWidget);
-    expect(find.text('Calm Sepia'), findsWidgets);
-    expect(find.text('Warm Cream'), findsOneWidget);
-    expect(find.text('Layout'), findsOneWidget);
-    expect(find.text('Light'), findsOneWidget);
-    expect(find.text('Customize Font & Typography'), findsOneWidget);
-
-    // Tap Layout button -> fires onOpenLayout without firing closed
-    await tester.tap(find.text('Layout'));
-    await tester.pumpAndSettle();
-    expect(layoutOpened, isTrue);
-    expect(closed, isFalse);
-
-    // Tap Sleep button -> fires onToggleStayAwake
-    await tester.tap(find.text('Sleep'));
-    await tester.pumpAndSettle();
-    expect(stayAwakeToggled, isTrue);
-
-    // Drag brightness slider
-    await tester.drag(find.byType(Slider), const Offset(-50, 0));
-    await tester.pumpAndSettle();
-    expect(newBrightness, isNotNull);
-
-    // Verify vertical scrolling reveals lower themes like Quiet Black
-    await tester.scrollUntilVisible(
-      find.text('Quiet Black'),
-      50.0,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Quiet Black'), findsOneWidget);
-
-    // Verify container height is 60% of screen height (600 * 0.60 = 360)
-    final renderBox = tester.renderObject<RenderBox>(find.byType(FloatingReaderMenu));
-    expect(renderBox.size.height, closeTo(600 * 0.60, 1.0));
-
-    // Tap Close button
-    await tester.tap(find.text('Close'));
-    await tester.pumpAndSettle();
-
-    expect(closed, isTrue);
-  });
-
   testWidgets('ReaderPageSliderBar renders correctly and invokes navigation callbacks',
       (WidgetTester tester) async {
     bool prevPressed = false;
@@ -676,7 +523,7 @@ void main() {
     expect(find.byIcon(Icons.chevron_left_rounded), findsOneWidget);
     expect(find.byIcon(Icons.chevron_right_rounded), findsOneWidget);
     expect(find.byType(Slider), findsOneWidget);
-    expect(find.text('Page 100 of 200  •  50%'), findsOneWidget);
+    expect(find.text('50%'), findsOneWidget);
 
     await tester.tap(find.byIcon(Icons.chevron_left_rounded));
     expect(prevPressed, isTrue);
@@ -722,7 +569,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(ReaderPageSliderBar), findsOneWidget);
-    expect(find.text('Page 10 of 100'), findsOneWidget);
+    expect(find.text('Page 10 of 100  •  10%'), findsOneWidget);
 
     await tester.drag(find.byType(Slider), const Offset(50, 0));
     await tester.pumpAndSettle();
@@ -1054,30 +901,25 @@ void main() {
     expect(find.text('Warm Terracotta & Amber'), findsNothing);
   });
 
-  testWidgets('StitchBottomBar highlights active tab with pill indicator', (WidgetTester tester) async {
+  testWidgets('StitchBottomBar highlights active tab across 3 destinations', (WidgetTester tester) async {
     await tester.pumpWidget(const FoliateApp());
     await tester.pumpAndSettle();
 
-    // Verify all 5 tab labels are visible in the bottom bar
+    // Verify all 3 tab labels are visible in the bottom bar
     expect(find.text('Home'), findsWidgets);
     expect(find.text('Library'), findsWidgets);
-    expect(find.text('Explore'), findsWidgets);
-    expect(find.text('Annotations'), findsWidgets);
-    expect(find.text('Profile'), findsWidgets);
+    expect(find.text('Highlights'), findsWidgets);
+    expect(find.text('Explore'), findsNothing);
 
     // Tap Library
     await tester.tap(find.text('Library').last);
     await tester.pumpAndSettle();
-
-    // Verify Library screen title is visible
     expect(find.text('Library'), findsWidgets);
 
-    // Tap Explore
-    await tester.tap(find.text('Explore').last);
+    // Tap Highlights
+    await tester.tap(find.text('Highlights').last);
     await tester.pumpAndSettle();
-
-    // Verify Explore screen loaded
-    expect(find.text('Explore'), findsWidgets);
+    expect(find.text('Highlights'), findsWidgets);
   });
 
   testWidgets('ReadingInsightsCard renders circle tracker and bar-version day streak design', (WidgetTester tester) async {
@@ -1191,40 +1033,65 @@ void main() {
     expect(find.text('42% completed'), findsOneWidget);
   });
 
-  testWidgets('HomeScreen renders Explore Horizons as horizontal carousel with See More card', (WidgetTester tester) async {
-    tester.view.physicalSize = const Size(1280, 2000);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(() {
-      tester.view.resetPhysicalSize();
-      tester.view.resetDevicePixelRatio();
+  testWidgets('HomeScreen Continue Reading shows last-read book before older pinned books and preseed does not pin Moby Dick', (WidgetTester tester) async {
+    await tester.runAsync(() async {
+      final tempDir = Directory.systemTemp.createTempSync('foliate_preseed_test_');
+      StorageService.instance.setAppDocDirForTesting(tempDir);
+      try {
+        SharedPreferences.setMockInitialValues({});
+        final sample = await StorageService.instance.preseedSampleBookIfNeeded();
+        expect(sample, isNotNull);
+        expect(sample!.isPinned, isFalse);
+
+        // Existing pinned Moby Dick is migrated to unpinned once
+        await StorageService.instance.saveBooks([sample.copyWith(isPinned: true)]);
+        SharedPreferences.setMockInitialValues({
+          'foliate_library_books': [jsonEncode(sample.copyWith(isPinned: true).toMap())],
+        });
+        await StorageService.instance.preseedSampleBookIfNeeded();
+        final migratedBooks = await StorageService.instance.getBooks();
+        expect(migratedBooks.first.isPinned, isFalse);
+      } finally {
+        StorageService.instance.setAppDocDirForTesting(null);
+        tempDir.deleteSync(recursive: true);
+      }
     });
 
-    bool explored = false;
+    const moby = Book(
+      hash: 'moby-pinned',
+      title: 'Moby Dick',
+      author: 'Herman Melville',
+      isPinned: true,
+      lastReadAt: 1000,
+      addedAt: 1000,
+      percentage: 10,
+    );
+    const dune = Book(
+      hash: 'dune-recent',
+      title: 'Dune',
+      author: 'Frank Herbert',
+      isPinned: false,
+      lastReadAt: 5000,
+      addedAt: 2000,
+      percentage: 42,
+    );
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData.dark().copyWith(
-          extensions: [FoliateThemeColors.dark],
-        ),
+        theme: AdwaitaTheme.dark(),
         home: Scaffold(
           body: HomeScreen(
-            books: const [],
+            books: const [moby, dune],
             onNavigateToLibrary: () {},
-            onNavigateToExplore: () => explored = true,
           ),
         ),
       ),
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Explore Horizons'), findsOneWidget);
-    expect(find.text('See More'), findsOneWidget);
-    expect(find.text('Explore All'), findsOneWidget);
-
-    await tester.tap(find.text('See More'));
-    await tester.pumpAndSettle();
-
-    expect(explored, isTrue);
+    // Currently Reading Hero card shows the most recently read book ('Dune'), not 'Moby Dick'
+    expect(find.text('CURRENTLY READING'), findsOneWidget);
+    expect(find.text('42% completed • Frank Herbert'), findsOneWidget);
   });
 
   testWidgets('YearlyBooksReadSection renders navigation, finished books, and empty states', (WidgetTester tester) async {

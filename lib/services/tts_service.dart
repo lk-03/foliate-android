@@ -278,6 +278,27 @@ class TtsService {
     }
   }
 
+  /// Pronounce a single isolated word or short phrase (e.g., from dictionary
+  /// lookup) without altering active chapter narration state.
+  Future<void> speakWord(String word) async {
+    final cleaned = word.trim();
+    if (cleaned.isEmpty) return;
+
+    await init();
+    if (!isPlatformSupported || _flutterTts == null) return;
+
+    try {
+      if (_state != TtsPlaybackState.stopped) {
+        _state = TtsPlaybackState.stopped;
+        onStateChanged?.call(_state);
+      }
+      await _flutterTts?.stop();
+      await _flutterTts?.speak(cleaned);
+    } catch (e) {
+      debugPrint('TtsService speakWord exception: $e');
+    }
+  }
+
   /// Clean up audio resources and listeners
   void dispose() {
     try {

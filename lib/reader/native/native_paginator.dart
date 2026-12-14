@@ -708,7 +708,14 @@ class NativePaginator {
   }) {
     final children = <InlineSpan>[];
     if (textIndent > 0.0) {
-      children.add(WidgetSpan(child: SizedBox(width: textIndent)));
+      // Zero-width space with letterSpacing measures exact horizontal indent
+      // without WidgetSpan, avoiding null PlaceholderDimensions in TextPainter.
+      children.add(
+        TextSpan(
+          text: '\u200B',
+          style: baseStyle.copyWith(letterSpacing: textIndent),
+        ),
+      );
     }
     final blockStart = block.startCharOffset;
     final globalStart = blockStart + localStart;
@@ -759,12 +766,12 @@ class NativePaginator {
     if (iw != null && ih != null && iw > 0 && ih > 0) {
       final scaleW = maxWidth / iw;
       final scaleH = availH / ih;
-      final scale = (scaleW < scaleH ? scaleW : scaleH).clamp(0.1, 2.0);
+      final scale = (scaleW < scaleH ? scaleW : scaleH).clamp(0.1, 4.0);
       final w = (iw * scale).clamp(40.0, maxWidth);
       final h = (ih * scale).clamp(40.0, availH);
       return (width: w, height: h, totalHeight: h + captionExtra + 16.0);
     }
-    final defaultH = (availH * 0.55).clamp(120.0, 360.0);
+    final defaultH = (availH * 0.72).clamp(160.0, availH);
     return (
       width: maxWidth,
       height: defaultH,

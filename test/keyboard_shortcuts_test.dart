@@ -55,13 +55,13 @@ void main() {
       );
     });
 
-    test('shellShortcuts maps Ctrl+1 through Ctrl+5 to NavigateShellTabIntent', () {
+    test('shellShortcuts maps Ctrl+1 through Ctrl+3 to NavigateShellTabIntent', () {
       final shortcuts = FoliateShortcuts.shellShortcuts;
       final tabIntents = shortcuts.values.whereType<NavigateShellTabIntent>().toList();
 
-      expect(tabIntents.length, 8);
+      expect(tabIntents.length, 6);
       final indices = tabIntents.map((intent) => intent.tabIndex).toSet();
-      expect(indices, {0, 1, 2, 3, 4});
+      expect(indices, {0, 1, 2});
     });
 
     test('SingleActivator key verification for standard desktop actions', () {

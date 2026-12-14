@@ -3,8 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/services.dart';
 import '../theme/theme.dart';
-import 'app_logo.dart';
 import 'app_theme_sheet.dart';
+import 'reader_bottom_sheets.dart';
 
 /// Modal bottom sheet for app-wide settings, storage & linked folders,
 /// appearance shortcuts, and about info.
@@ -161,44 +161,106 @@ class _SettingsSheetState extends ConsumerState<SettingsSheet> {
                       borderRadius: BorderRadius.circular(16),
                       side: BorderSide(color: colors.border),
                     ),
-                    child: ListTile(
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                      leading: Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: primaryAccent.withValues(alpha: 0.15),
-                          shape: BoxShape.circle,
+                    child: Column(
+                      children: [
+                        ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 4),
+                          leading: Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: primaryAccent.withValues(alpha: 0.15),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              appTheme.mode == ThemeMode.system
+                                  ? Icons.brightness_auto_rounded
+                                  : (appTheme.mode == ThemeMode.dark
+                                      ? Icons.dark_mode_rounded
+                                      : Icons.light_mode_rounded),
+                              color: primaryAccent,
+                              size: 20,
+                            ),
+                          ),
+                          title: Text(
+                            'Appearance',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: colors.textPrimary,
+                            ),
+                          ),
+                          subtitle: Text(
+                            appTheme.mode == ThemeMode.system
+                                ? 'System Theme'
+                                : (appTheme.mode == ThemeMode.dark
+                                    ? 'Dark Theme'
+                                    : 'Light Theme'),
+                            style:
+                                TextStyle(fontSize: 13, color: colors.textMuted),
+                          ),
+                          trailing: Icon(Icons.chevron_right_rounded,
+                              color: colors.textMuted),
+                          onTap: () {
+                            Navigator.pop(context);
+                            AppThemeSheet.show(context);
+                          },
                         ),
-                        child: Icon(
-                          appTheme.mode == ThemeMode.system
-                              ? Icons.brightness_auto_rounded
-                              : (appTheme.mode == ThemeMode.dark
-                                  ? Icons.dark_mode_rounded
-                                  : Icons.light_mode_rounded),
-                          color: primaryAccent,
-                          size: 20,
+                        Divider(height: 1, indent: 56, color: colors.border),
+                        ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 4),
+                          leading: Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: primaryAccent.withValues(alpha: 0.15),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.menu_book_rounded,
+                              color: primaryAccent,
+                              size: 20,
+                            ),
+                          ),
+                          title: Text(
+                            'Default Reading Settings',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: colors.textPrimary,
+                            ),
+                          ),
+                          subtitle: Text(
+                            'Font, size, transition, theme & layout defaults',
+                            style:
+                                TextStyle(fontSize: 13, color: colors.textMuted),
+                          ),
+                          trailing: Icon(Icons.chevron_right_rounded,
+                              color: colors.textMuted),
+                          onTap: () async {
+                            final defaults = await StorageService.instance
+                                .getDefaultReaderSettings();
+                            if (!context.mounted) return;
+                            Navigator.pop(context);
+                            showModalBottomSheet<void>(
+                              context: context,
+                              isScrollControlled: true,
+                              backgroundColor: Colors.transparent,
+                              builder: (_) => ReaderAppearanceSheet(
+                                title: 'Default Reading Settings',
+                                settings: defaults,
+                                accentColor: primaryAccent,
+                                onSettingsChanged: (updated) {
+                                  StorageService.instance
+                                      .saveDefaultReaderSettings(updated);
+                                },
+                              ),
+                            );
+                          },
                         ),
-                      ),
-                      title: Text(
-                        'Appearance',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          color: colors.textPrimary,
-                        ),
-                      ),
-                      subtitle: Text(
-                        appTheme.mode == ThemeMode.system
-                            ? 'System Theme'
-                            : (appTheme.mode == ThemeMode.dark ? 'Dark Theme' : 'Light Theme'),
-                        style: TextStyle(fontSize: 13, color: colors.textMuted),
-                      ),
-                      trailing: Icon(Icons.chevron_right_rounded, color: colors.textMuted),
-                      onTap: () {
-                        Navigator.pop(context);
-                        AppThemeSheet.show(context);
-                      },
+                      ],
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -265,86 +327,6 @@ class _SettingsSheetState extends ConsumerState<SettingsSheet> {
                           ),
                         ),
                       ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Section: About Foliate
-                  _buildSectionHeader('About', colors),
-                  Material(
-                    color: colors.surfaceCard,
-                    clipBehavior: Clip.antiAlias,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      side: BorderSide(color: colors.border),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              AppLogo(size: 38, accentColor: primaryAccent),
-                              const SizedBox(width: 14),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Foliate Mobile',
-                                    style: TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.bold,
-                                      color: colors.textPrimary,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    'Version 1.0.0 (Phase 3)',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: colors.textMuted,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 14),
-                          Text(
-                            'Minimalist, gesture-driven e-book reader for Android with offline foliate-js engine rendering.',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: colors.textSecondary,
-                              height: 1.4,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: primaryAccent.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: primaryAccent.withValues(alpha: 0.2)),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.check_circle_rounded, size: 14, color: primaryAccent),
-                                const SizedBox(width: 6),
-                                Text(
-                                  'foliate-js Engine Active',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: primaryAccent,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
                   ),
                   const SizedBox(height: 16),

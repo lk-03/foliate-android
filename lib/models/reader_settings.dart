@@ -177,10 +177,9 @@ enum ProgressDisplayLocation {
 /// Page-turn animation style
 enum PageAnimationMode {
   slide,
+  fade,
   scroll,
-  none,
-  curl,
-  curlShader;
+  none;
 
   String get id => name;
 
@@ -188,19 +187,21 @@ enum PageAnimationMode {
     switch (this) {
       case PageAnimationMode.slide:
         return 'Slide';
-      case PageAnimationMode.curl:
-      case PageAnimationMode.curlShader:
-        return 'Curl';
+      case PageAnimationMode.fade:
+        return 'Fade';
       case PageAnimationMode.scroll:
         return 'Scroll';
       case PageAnimationMode.none:
-        return 'Fast';
+        return 'Instant';
     }
   }
 
   static PageAnimationMode fromString(String? value) {
     if (value == null) return PageAnimationMode.slide;
     final normalized = value.toLowerCase().replaceAll('-', '').replaceAll('_', '');
+    if (normalized == 'curl' || normalized == 'curlshader') {
+      return PageAnimationMode.slide;
+    }
     for (final v in PageAnimationMode.values) {
       if (v.name.toLowerCase() == normalized) return v;
     }

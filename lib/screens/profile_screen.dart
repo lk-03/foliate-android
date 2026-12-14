@@ -932,28 +932,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
               }
             },
           ),
-          Divider(height: 1, color: colors.border),
-          ListTile(
-            leading: Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: primaryAccent.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Icon(Icons.info_outline_rounded, size: 20, color: primaryAccent),
-            ),
-            title: const Text('About Foliate', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-            subtitle: Text('Version 1.0.0 • Open Source EPUB Engine', style: TextStyle(fontSize: 12, color: colors.textMuted)),
-            trailing: Icon(Icons.chevron_right_rounded, size: 20, color: colors.textMuted),
-            onTap: () {
-              showAboutDialog(
-                context: context,
-                applicationName: 'Foliate',
-                applicationVersion: '1.0.0',
-                applicationLegalese: 'Crafted with Flutter & Foliate.js core.',
-              );
-            },
-          ),
         ],
       ),
       ),

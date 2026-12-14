@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/dictionary_service.dart';
+import '../services/tts_service.dart';
 import '../theme/adwaita_colors.dart';
 import '../theme/adwaita_theme.dart';
 
@@ -9,11 +10,15 @@ enum LookupTab { definition, wikipedia }
 class DictionaryLookupSheet extends StatefulWidget {
   final String query;
   final Color? accentColor;
+  final TtsService? ttsService;
+  final DictionaryEntry? initialEntry;
 
   const DictionaryLookupSheet({
     super.key,
     required this.query,
     this.accentColor,
+    this.ttsService,
+    this.initialEntry,
   });
 
   static Future<void> show(
@@ -39,6 +44,9 @@ class DictionaryLookupSheet extends StatefulWidget {
 class _DictionaryLookupSheetState extends State<DictionaryLookupSheet> {
   LookupTab _activeTab = LookupTab.definition;
   bool _isLoading = true;
+  bool _isSpeaking = false;
+  late final TtsService _ttsService;
+  late final bool _ownsTtsService;
   DictionaryEntry? _entry;
   WikipediaSummary? _wiki;
   String? _error;
@@ -46,7 +54,38 @@ class _DictionaryLookupSheetState extends State<DictionaryLookupSheet> {
   @override
   void initState() {
     super.initState();
-    _fetchData();
+    _ownsTtsService = widget.ttsService == null;
+    _ttsService = widget.ttsService ?? TtsService();
+    if (widget.initialEntry != null) {
+      _entry = widget.initialEntry;
+      _isLoading = false;
+    } else {
+      _fetchData();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_ownsTtsService) {
+      _ttsService.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _pronounceWord() async {
+    final word = widget.query.trim();
+    if (word.isEmpty) return;
+    setState(() => _isSpeaking = true);
+    try {
+      await _ttsService.speakWord(word);
+    } finally {
+      if (mounted) {
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        if (mounted) {
+          setState(() => _isSpeaking = false);
+        }
+      }
+    }
   }
 
   Future<void> _fetchData() async {
@@ -292,47 +331,142 @@ class _DictionaryLookupSheetState extends State<DictionaryLookupSheet> {
     );
   }
 
-  Widget _buildDefinitionContent(FoliateThemeColors colors, Color accent) {
-    if (_entry == null || _entry!.meanings.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                _error != null ? Icons.wifi_off_rounded : Icons.search_off_rounded,
-                size: 40,
-                color: colors.textMuted,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                _error != null
-                    ? 'Offline or unavailable. Try searching system dictionary below.'
-                    : 'No definition found for "${widget.query.trim()}".',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, color: colors.textSecondary),
-              ),
-              if (_wiki != null) ...[
-                const SizedBox(height: 12),
-                TextButton(
-                  onPressed: () =>
-                      setState(() => _activeTab = LookupTab.wikipedia),
-                  child: Text('View on Wikipedia instead →',
-                      style: TextStyle(color: accent)),
+  Widget _buildPronunciationCard(FoliateThemeColors colors, Color accent) {
+    final phonetic = _entry?.phonetic?.trim();
+    final hasPhonetic = phonetic != null && phonetic.isNotEmpty;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: colors.inputBackground,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.border),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Pronunciation',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: colors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  hasPhonetic ? phonetic : 'Listen via device voice',
+                  style: TextStyle(
+                    fontSize: hasPhonetic ? 16 : 13,
+                    fontWeight: hasPhonetic ? FontWeight.w600 : FontWeight.w400,
+                    color: hasPhonetic ? colors.textPrimary : colors.textMuted,
+                  ),
                 ),
               ],
-            ],
+            ),
           ),
+          const SizedBox(width: 12),
+          Material(
+            color: _isSpeaking
+                ? accent.withValues(alpha: 0.22)
+                : accent.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(22),
+            child: InkWell(
+              onTap: _pronounceWord,
+              borderRadius: BorderRadius.circular(22),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 44),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _isSpeaking
+                            ? Icons.graphic_eq_rounded
+                            : Icons.volume_up_rounded,
+                        size: 18,
+                        color: accent,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _isSpeaking ? 'Speaking' : 'Listen',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: accent,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDefinitionContent(FoliateThemeColors colors, Color accent) {
+    if (_entry == null || _entry!.meanings.isEmpty) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildPronunciationCard(colors, accent),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    _error != null
+                        ? Icons.wifi_off_rounded
+                        : Icons.search_off_rounded,
+                    size: 40,
+                    color: colors.textMuted,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    _error != null
+                        ? 'Offline or unavailable. Try searching system dictionary below.'
+                        : 'No definition found for "${widget.query.trim()}".',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 14, color: colors.textSecondary),
+                  ),
+                  if (_wiki != null) ...[
+                    const SizedBox(height: 12),
+                    TextButton(
+                      onPressed: () =>
+                          setState(() => _activeTab = LookupTab.wikipedia),
+                      child: Text('View on Wikipedia instead →',
+                          style: TextStyle(color: accent)),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ),
       );
     }
 
     return ListView.builder(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
-      itemCount: _entry!.meanings.length,
-      itemBuilder: (context, meaningIndex) {
-        final meaning = _entry!.meanings[meaningIndex];
+      itemCount: _entry!.meanings.length + 1,
+      itemBuilder: (context, itemIndex) {
+        if (itemIndex == 0) {
+          return _buildPronunciationCard(colors, accent);
+        }
+        final meaning = _entry!.meanings[itemIndex - 1];
         return Padding(
           padding: const EdgeInsets.only(bottom: 16),
           child: Column(

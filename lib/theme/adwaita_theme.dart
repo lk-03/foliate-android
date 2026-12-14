@@ -109,6 +109,76 @@ class FoliateThemeColors extends ThemeExtension<FoliateThemeColors> {
   }
 }
 
+/// Centralized 4-role typographic hierarchy enforcing a strict 12sp UI floor.
+class FoliateTypography extends ThemeExtension<FoliateTypography> {
+  final TextStyle display;
+  final TextStyle sectionTitle;
+  final TextStyle body;
+  final TextStyle meta;
+
+  const FoliateTypography({
+    required this.display,
+    required this.sectionTitle,
+    required this.body,
+    required this.meta,
+  });
+
+  static const FoliateTypography regular = FoliateTypography(
+    display: TextStyle(
+      fontSize: 22,
+      fontWeight: FontWeight.w700,
+      letterSpacing: -0.4,
+      height: 1.2,
+    ),
+    sectionTitle: TextStyle(
+      fontSize: 17,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -0.2,
+      height: 1.25,
+    ),
+    body: TextStyle(
+      fontSize: 14,
+      fontWeight: FontWeight.w500,
+      height: 1.35,
+    ),
+    meta: TextStyle(
+      fontSize: 12,
+      fontWeight: FontWeight.w500,
+      height: 1.3,
+    ),
+  );
+
+  static FoliateTypography of(BuildContext context) {
+    return Theme.of(context).extension<FoliateTypography>() ?? regular;
+  }
+
+  @override
+  FoliateTypography copyWith({
+    TextStyle? display,
+    TextStyle? sectionTitle,
+    TextStyle? body,
+    TextStyle? meta,
+  }) {
+    return FoliateTypography(
+      display: display ?? this.display,
+      sectionTitle: sectionTitle ?? this.sectionTitle,
+      body: body ?? this.body,
+      meta: meta ?? this.meta,
+    );
+  }
+
+  @override
+  FoliateTypography lerp(ThemeExtension<FoliateTypography>? other, double t) {
+    if (other is! FoliateTypography) return this;
+    return FoliateTypography(
+      display: TextStyle.lerp(display, other.display, t)!,
+      sectionTitle: TextStyle.lerp(sectionTitle, other.sectionTitle, t)!,
+      body: TextStyle.lerp(body, other.body, t)!,
+      meta: TextStyle.lerp(meta, other.meta, t)!,
+    );
+  }
+}
+
 /// Helper for retrieving reader theme color presets
 class ReaderThemeColors {
   final Color background;
@@ -148,9 +218,17 @@ class ReaderThemeColors {
           surface: AdwaitaColors.readerNightSurface,
         );
       default:
-        final cleanId = mode == ReaderThemeMode.defaultTheme ? 'default' : mode.name.toLowerCase();
+        final normalized = switch (mode) {
+          ReaderThemeMode.solarized => 'sepia',
+          ReaderThemeMode.gray ||
+          ReaderThemeMode.gruvbox ||
+          ReaderThemeMode.nord =>
+            'night',
+          ReaderThemeMode.defaultTheme => isDark ? 'night' : 'day',
+          _ => mode.name.toLowerCase(),
+        };
         final preset = AdwaitaColors.foliateThemes.firstWhere(
-          (t) => t.id == cleanId,
+          (t) => t.id == normalized,
           orElse: () => AdwaitaColors.foliateThemes.first,
         );
         return ReaderThemeColors(
@@ -213,35 +291,52 @@ class AdwaitaTheme {
       textTheme: const TextTheme(
         headlineLarge: TextStyle(
           color: AdwaitaColors.darkTextPrimary,
-          fontSize: 26,
-          fontWeight: FontWeight.bold,
+          fontSize: 22,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -0.4,
+          height: 1.2,
         ),
         headlineMedium: TextStyle(
           color: AdwaitaColors.darkTextPrimary,
-          fontSize: 20,
+          fontSize: 17,
           fontWeight: FontWeight.w600,
+          letterSpacing: -0.2,
+          height: 1.25,
         ),
         titleMedium: TextStyle(
           color: AdwaitaColors.darkTextPrimary,
-          fontSize: 15,
+          fontSize: 17,
           fontWeight: FontWeight.w600,
+          letterSpacing: -0.2,
+          height: 1.25,
         ),
         bodyLarge: TextStyle(
           color: AdwaitaColors.darkTextPrimary,
           fontSize: 14,
+          fontWeight: FontWeight.w500,
+          height: 1.35,
         ),
         bodyMedium: TextStyle(
           color: AdwaitaColors.darkTextSecondary,
-          fontSize: 13,
+          fontSize: 14,
+          height: 1.35,
+        ),
+        labelMedium: TextStyle(
+          color: AdwaitaColors.darkTextMuted,
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+          height: 1.3,
         ),
         labelSmall: TextStyle(
           color: AdwaitaColors.darkTextMuted,
-          fontSize: 11,
+          fontSize: 12,
           fontWeight: FontWeight.w500,
+          height: 1.3,
         ),
       ),
       extensions: const [
         FoliateThemeColors.dark,
+        FoliateTypography.regular,
       ],
     );
   }
@@ -287,35 +382,52 @@ class AdwaitaTheme {
       textTheme: const TextTheme(
         headlineLarge: TextStyle(
           color: AdwaitaColors.lightTextPrimary,
-          fontSize: 26,
-          fontWeight: FontWeight.bold,
+          fontSize: 22,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -0.4,
+          height: 1.2,
         ),
         headlineMedium: TextStyle(
           color: AdwaitaColors.lightTextPrimary,
-          fontSize: 20,
+          fontSize: 17,
           fontWeight: FontWeight.w600,
+          letterSpacing: -0.2,
+          height: 1.25,
         ),
         titleMedium: TextStyle(
           color: AdwaitaColors.lightTextPrimary,
-          fontSize: 15,
+          fontSize: 17,
           fontWeight: FontWeight.w600,
+          letterSpacing: -0.2,
+          height: 1.25,
         ),
         bodyLarge: TextStyle(
           color: AdwaitaColors.lightTextPrimary,
           fontSize: 14,
+          fontWeight: FontWeight.w500,
+          height: 1.35,
         ),
         bodyMedium: TextStyle(
           color: AdwaitaColors.lightTextSecondary,
-          fontSize: 13,
+          fontSize: 14,
+          height: 1.35,
+        ),
+        labelMedium: TextStyle(
+          color: AdwaitaColors.lightTextMuted,
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+          height: 1.3,
         ),
         labelSmall: TextStyle(
           color: AdwaitaColors.lightTextMuted,
-          fontSize: 11,
+          fontSize: 12,
           fontWeight: FontWeight.w500,
+          height: 1.3,
         ),
       ),
       extensions: const [
         FoliateThemeColors.light,
+        FoliateTypography.regular,
       ],
     );
   }

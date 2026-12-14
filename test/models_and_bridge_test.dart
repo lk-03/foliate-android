@@ -131,10 +131,13 @@ void main() {
       expect(restored.pageAnimationMode, equals(PageAnimationMode.slide));
 
       // Verify all page animation modes can be deserialized
-      for (final anim in ['slide', 'scroll', 'none', 'curl', 'curlShader']) {
+      for (final anim in ['slide', 'fade', 'scroll', 'none', 'curl', 'curlShader']) {
         expect(PageAnimationMode.fromString(anim).name, isNotEmpty);
       }
       expect(PageAnimationMode.fromString('slide'), equals(PageAnimationMode.slide));
+      expect(PageAnimationMode.fromString('fade'), equals(PageAnimationMode.fade));
+      expect(PageAnimationMode.fromString('curl'), equals(PageAnimationMode.slide));
+      expect(PageAnimationMode.fromString('curlShader'), equals(PageAnimationMode.slide));
       expect(PageAnimationMode.fromString('scroll'), equals(PageAnimationMode.scroll));
       expect(PageAnimationMode.fromString('none'), equals(PageAnimationMode.none));
 
@@ -235,21 +238,6 @@ void main() {
       expect(restored.subitems[0].pageNumber, equals(15));
       expect(restored.subitems[1].label, equals('Chapter 2'));
       expect(restored.subitems[1].pageNumber, equals(57));
-    });
-
-    test('Catalog model serialization and default catalogs', () {
-      expect(Catalog.defaultCatalogs.length, equals(3));
-      final catalog = Catalog.defaultCatalogs.first;
-      expect(catalog.name, equals('Project Gutenberg'));
-
-      final json = catalog.toJson();
-      final restored = Catalog.fromJson(json);
-
-      expect(restored.id, equals(catalog.id));
-      expect(restored.name, equals(catalog.name));
-      expect(restored.url, equals(catalog.url));
-      expect(restored.tag, equals(catalog.tag));
-      expect(restored.isCustom, isFalse);
     });
   });
 
@@ -680,7 +668,7 @@ void main() {
     test('Theme accents are correctly mapped across reader themes', () {
       expect(AdwaitaColors.getThemeAccent('sepia', false), equals(const Color(0xFF9A4D16)));
       expect(AdwaitaColors.getThemeAccent('solarized', false), equals(const Color(0xFF9A4D16)));
-      expect(AdwaitaColors.getThemeAccent('sepia', true), equals(const Color(0xFFE09145)));
+      expect(AdwaitaColors.getThemeAccent('sepia', true), equals(const Color(0xFF9A4D16)));
       expect(AdwaitaColors.getThemeAccent('black', true), equals(AdwaitaColors.amberStreak));
       expect(AdwaitaColors.getThemeAccent('default', true), equals(AdwaitaColors.terracottaDark));
       expect(AdwaitaColors.getThemeAccent('default', false), equals(AdwaitaColors.terracottaLight));

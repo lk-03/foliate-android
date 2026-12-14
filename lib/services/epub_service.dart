@@ -22,9 +22,14 @@ class EpubService {
     required Directory coversDir,
   }) async {
     final hash = computeHash(bytes);
-    String title = '';
-    String author = 'Unknown Author';
+    var title = '';
+    var author = 'Unknown Author';
     String? coverPath;
+    String? description;
+    String? publisher;
+    String? language;
+    String? publishedDate;
+    var subjects = <String>[];
 
     try {
       final archive = ZipDecoder().decodeBytes(bytes);
@@ -35,7 +40,7 @@ class EpubService {
       if (containerFile != null) {
         final containerContent = utf8.decode(containerFile.content as List<int>, allowMalformed: true);
         final containerXml = XmlDocument.parse(containerContent);
-        final rootfile = containerXml.findAllElements('rootfile').firstOrNull;
+        final rootfile = _findByLocalName(containerXml, 'rootfile').firstOrNull;
         opfPath = rootfile?.getAttribute('full-path');
       }
 
@@ -54,35 +59,54 @@ class EpubService {
         if (opfFile != null) {
           final opfContent = utf8.decode(opfFile.content as List<int>, allowMalformed: true);
           final opfXml = XmlDocument.parse(opfContent);
+          final opfDir = opfPath.contains('/')
+              ? opfPath.substring(0, opfPath.lastIndexOf('/') + 1)
+              : '';
 
-          // 2. Parse Dublin Core Metadata
-          final titleElem = opfXml.findAllElements('dc:title').firstOrNull;
-          if (titleElem != null && titleElem.innerText.trim().isNotEmpty) {
-            title = titleElem.innerText.trim();
+          // 2. Parse namespace-agnostic Dublin Core metadata
+          title = _firstLocalText(opfXml, 'title') ?? '';
+          author = _extractAuthor(opfXml) ?? 'Unknown Author';
+          final rawDesc = _firstLocalText(opfXml, 'description');
+          if (rawDesc != null) {
+            final cleaned = _stripHtml(rawDesc);
+            if (cleaned.isNotEmpty) description = cleaned;
           }
+          publisher = _firstLocalText(opfXml, 'publisher');
+          language = _firstLocalText(opfXml, 'language');
+          publishedDate = _firstLocalText(opfXml, 'date');
+          subjects = _findByLocalName(opfXml, 'subject')
+              .map((el) => el.innerText.trim())
+              .where((s) => s.isNotEmpty)
+              .toSet()
+              .toList();
 
-          final creatorElem = opfXml.findAllElements('dc:creator').firstOrNull;
-          if (creatorElem != null && creatorElem.innerText.trim().isNotEmpty) {
-            author = creatorElem.innerText.trim();
-          }
-
-          // 3. Locate Cover Image
+          // 3. Locate Cover Image via OPF manifest/meta
           final coverHref = _extractCoverHref(opfXml);
           if (coverHref != null) {
-            // Resolve relative to OPF directory
-            final opfDir = opfPath.contains('/') ? opfPath.substring(0, opfPath.lastIndexOf('/') + 1) : '';
-            final resolvedCoverPath = _normalizePath(opfDir + Uri.decodeComponent(coverHref));
+            coverPath = await _writeResolvedCover(
+              archive: archive,
+              baseDir: opfDir,
+              href: coverHref,
+              hash: hash,
+              coversDir: coversDir,
+            );
+          }
 
-            final coverArchiveFile = _findFileInArchive(archive, resolvedCoverPath);
-            if (coverArchiveFile != null) {
-              if (!coversDir.existsSync()) {
-                coversDir.createSync(recursive: true);
-              }
-              final ext = resolvedCoverPath.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
-              final targetFile = File('${coversDir.path}/$hash.$ext');
-              await targetFile.writeAsBytes(coverArchiveFile.content as List<int>);
-              coverPath = targetFile.path;
+          // 4. Fallback: inspect first 3 spine XHTML docs for missing title or cover
+          if (title.isEmpty || coverPath == null) {
+            final spineFallback = await _extractSpineFallback(
+              archive: archive,
+              opfXml: opfXml,
+              opfDir: opfDir,
+              hash: hash,
+              coversDir: coversDir,
+              needTitle: title.isEmpty,
+              needCover: coverPath == null,
+            );
+            if (title.isEmpty && spineFallback.title != null) {
+              title = spineFallback.title!;
             }
+            coverPath ??= spineFallback.coverPath;
           }
         }
       }
@@ -108,7 +132,213 @@ class EpubService {
       percentage: 0.0,
       addedAt: DateTime.now().millisecondsSinceEpoch,
       fileSize: bytes.length,
+      description: description,
+      publisher: publisher,
+      language: language,
+      publishedDate: publishedDate,
+      subjects: subjects,
     );
+  }
+
+  static Iterable<XmlElement> _findByLocalName(XmlNode root, String localName) {
+    final target = localName.toLowerCase();
+    return root.descendants.whereType<XmlElement>().where(
+          (el) => el.name.local.toLowerCase() == target,
+        );
+  }
+
+  static String? _firstLocalText(XmlNode root, String localName) {
+    for (final el in _findByLocalName(root, localName)) {
+      final txt = el.innerText.trim();
+      if (txt.isNotEmpty) return txt;
+    }
+    return null;
+  }
+
+  static String? _extractAuthor(XmlDocument opfXml) {
+    final creators = _findByLocalName(opfXml, 'creator').toList();
+    if (creators.isEmpty) return null;
+
+    for (final el in creators) {
+      final role = (el.getAttribute('role') ??
+              el.attributes
+                  .where((a) => a.name.local.toLowerCase() == 'role')
+                  .map((a) => a.value)
+                  .firstOrNull ??
+              '')
+          .trim()
+          .toLowerCase();
+      final text = el.innerText.trim();
+      if (role == 'aut' && text.isNotEmpty) return text;
+    }
+
+    final names = creators
+        .map((e) => e.innerText.trim())
+        .where((s) => s.isNotEmpty)
+        .toSet()
+        .toList();
+    return names.isEmpty ? null : names.join(', ');
+  }
+
+  static String _stripHtml(String raw) {
+    return raw
+        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+        .replaceAll(RegExp(r'</p>', caseSensitive: false), '\n')
+        .replaceAll(RegExp(r'<[^>]*>'), ' ')
+        .replaceAll(RegExp(r'[ \t]+'), ' ')
+        .replaceAll(RegExp(r'\n\s*\n+'), '\n\n')
+        .trim();
+  }
+
+  static Future<String?> _writeResolvedCover({
+    required Archive archive,
+    required String baseDir,
+    required String href,
+    required String hash,
+    required Directory coversDir,
+  }) async {
+    final decodedHref = Uri.decodeComponent(href.split('#').first);
+    final resolvedCoverPath = _normalizePath(baseDir + decodedHref);
+    final coverArchiveFile = _findFileInArchive(archive, resolvedCoverPath);
+    if (coverArchiveFile == null) return null;
+
+    final lower = resolvedCoverPath.toLowerCase();
+    // Skip non-image targets (e.g., XHTML cover wrapper handled by spine fallback)
+    if (lower.endsWith('.xhtml') ||
+        lower.endsWith('.html') ||
+        lower.endsWith('.htm')) {
+      return null;
+    }
+
+    if (!coversDir.existsSync()) {
+      coversDir.createSync(recursive: true);
+    }
+    final ext = lower.endsWith('.png')
+        ? 'png'
+        : (lower.endsWith('.webp') ? 'webp' : 'jpg');
+    final targetFile = File('${coversDir.path}/$hash.$ext');
+    await targetFile.writeAsBytes(coverArchiveFile.content as List<int>);
+    return targetFile.path;
+  }
+
+  static Future<({String? title, String? coverPath})> _extractSpineFallback({
+    required Archive archive,
+    required XmlDocument opfXml,
+    required String opfDir,
+    required String hash,
+    required Directory coversDir,
+    required bool needTitle,
+    required bool needCover,
+  }) async {
+    final manifest = _findByLocalName(opfXml, 'manifest').firstOrNull;
+    final spine = _findByLocalName(opfXml, 'spine').firstOrNull;
+    if (manifest == null || spine == null) {
+      return (title: null, coverPath: null);
+    }
+
+    final hrefById = <String, String>{};
+    for (final item in _findByLocalName(manifest, 'item')) {
+      final id = item.getAttribute('id');
+      final href = item.getAttribute('href');
+      if (id != null && href != null) hrefById[id] = href;
+    }
+
+    String? foundTitle;
+    String? foundCover;
+
+    final itemrefs = _findByLocalName(spine, 'itemref').take(3);
+    for (final ref in itemrefs) {
+      if ((!needTitle || foundTitle != null) &&
+          (!needCover || foundCover != null)) {
+        break;
+      }
+      final idref = ref.getAttribute('idref');
+      if (idref == null) continue;
+      final href = hrefById[idref];
+      if (href == null) continue;
+
+      final xhtmlPath =
+          _normalizePath(opfDir + Uri.decodeComponent(href.split('#').first));
+      final archiveFile = _findFileInArchive(archive, xhtmlPath);
+      if (archiveFile == null) continue;
+
+      final content =
+          utf8.decode(archiveFile.content as List<int>, allowMalformed: true);
+      final xhtmlDir = xhtmlPath.contains('/')
+          ? xhtmlPath.substring(0, xhtmlPath.lastIndexOf('/') + 1)
+          : '';
+
+      if (needTitle && foundTitle == null) {
+        foundTitle = _extractTitleFromXhtml(content);
+      }
+      if (needCover && foundCover == null) {
+        final imgSrc = _extractFirstImageSrcFromXhtml(content);
+        if (imgSrc != null && !imgSrc.startsWith('data:')) {
+          foundCover = await _writeResolvedCover(
+            archive: archive,
+            baseDir: xhtmlDir,
+            href: imgSrc,
+            hash: hash,
+            coversDir: coversDir,
+          );
+        }
+      }
+    }
+
+    return (title: foundTitle, coverPath: foundCover);
+  }
+
+  static String? _extractTitleFromXhtml(String content) {
+    try {
+      final doc = XmlDocument.parse(content);
+      for (final tag in const ['h1', 'h2', 'title']) {
+        final text = _firstLocalText(doc, tag);
+        if (text != null &&
+            text.length >= 2 &&
+            text.toLowerCase() != 'cover' &&
+            text.toLowerCase() != 'untitled') {
+          return text;
+        }
+      }
+    } catch (_) {
+      final match = RegExp(
+        r'<(h1|h2|title)[^>]*>(.*?)</\1>',
+        caseSensitive: false,
+        dotAll: true,
+      ).firstMatch(content);
+      if (match != null) {
+        final cleaned = _stripHtml(match.group(2) ?? '');
+        if (cleaned.length >= 2 && cleaned.toLowerCase() != 'cover') {
+          return cleaned;
+        }
+      }
+    }
+    return null;
+  }
+
+  static String? _extractFirstImageSrcFromXhtml(String content) {
+    try {
+      final doc = XmlDocument.parse(content);
+      for (final img in _findByLocalName(doc, 'img')) {
+        final src = img.getAttribute('src')?.trim();
+        if (src != null && src.isNotEmpty) return src;
+      }
+      for (final svgImg in _findByLocalName(doc, 'image')) {
+        for (final attr in svgImg.attributes) {
+          if (attr.name.local.toLowerCase() == 'href' &&
+              attr.value.trim().isNotEmpty) {
+            return attr.value.trim();
+          }
+        }
+      }
+    } catch (_) {
+      final imgMatch = RegExp(
+        r'''<img[^>]+src=["']([^"']+)["']''',
+        caseSensitive: false,
+      ).firstMatch(content);
+      if (imgMatch != null) return imgMatch.group(1)?.trim();
+    }
+    return null;
   }
 
   /// Parses an EPUB file directly from disk.
@@ -135,11 +365,13 @@ class EpubService {
   }
 
   static String? _extractCoverHref(XmlDocument opfXml) {
-    final manifest = opfXml.findAllElements('manifest').firstOrNull;
+    final manifest = _findByLocalName(opfXml, 'manifest').firstOrNull;
     if (manifest == null) return null;
 
+    final items = _findByLocalName(manifest, 'item').toList();
+
     // A. EPUB 3: Check properties="cover-image"
-    for (final item in manifest.findAllElements('item')) {
+    for (final item in items) {
       final properties = item.getAttribute('properties');
       if (properties != null && properties.split(' ').contains('cover-image')) {
         return item.getAttribute('href');
@@ -147,11 +379,11 @@ class EpubService {
     }
 
     // B. EPUB 2: Check meta name="cover" content="item_id"
-    for (final meta in opfXml.findAllElements('meta')) {
+    for (final meta in _findByLocalName(opfXml, 'meta')) {
       if (meta.getAttribute('name')?.toLowerCase() == 'cover') {
         final coverId = meta.getAttribute('content');
         if (coverId != null) {
-          for (final item in manifest.findAllElements('item')) {
+          for (final item in items) {
             if (item.getAttribute('id') == coverId) {
               return item.getAttribute('href');
             }
@@ -161,7 +393,7 @@ class EpubService {
     }
 
     // C. Heuristic: item id contains "cover" and media-type is an image
-    for (final item in manifest.findAllElements('item')) {
+    for (final item in items) {
       final id = item.getAttribute('id')?.toLowerCase() ?? '';
       final mediaType = item.getAttribute('media-type')?.toLowerCase() ?? '';
       if ((id == 'cover' || id.contains('cover-image') || id.contains('cover_image')) &&
@@ -171,7 +403,7 @@ class EpubService {
     }
 
     // D. Heuristic: href contains "cover" and media-type is an image
-    for (final item in manifest.findAllElements('item')) {
+    for (final item in items) {
       final href = item.getAttribute('href')?.toLowerCase() ?? '';
       final mediaType = item.getAttribute('media-type')?.toLowerCase() ?? '';
       if (href.contains('cover') && mediaType.startsWith('image/')) {

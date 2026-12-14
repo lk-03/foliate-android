@@ -13,12 +13,11 @@ class StorageService {
   static const String _booksPrefKey = 'foliate_library_books';
   static const String _linkedFoldersPrefKey = 'foliate_linked_folders';
   static const String _firstLaunchPrefKey = 'foliate_first_launch_done';
+  static const String _sampleUnpinnedMigrationKey = 'foliate_sample_unpinned_v1';
   static const String _readingHabitsPrefKey = 'foliate_reading_habits';
   static const String _accountCreationYearPrefKey = 'foliate_account_creation_year';
-  static const String _customCatalogsPrefKey = 'foliate_custom_catalogs';
   static const String _userNamePrefKey = 'foliate_profile_user_name';
   static const String _customDownloadsDirectoryPrefKey = 'foliate_custom_downloads_directory';
-  static const String _downloadHistoryPrefKey = 'foliate_download_history';
   static const String _favoriteNichesPrefKey = 'foliate_favorite_reading_niches';
 
   static StorageService? _instance;
@@ -253,7 +252,23 @@ class StorageService {
 
     // Check if sample book is already seeded
     final existingSample = books.firstOrNull;
-    if (existingSample != null) return existingSample;
+    if (existingSample != null) {
+      if (!(prefs.getBool(_sampleUnpinnedMigrationKey) ?? false)) {
+        bool changed = false;
+        final migrated = books.map((b) {
+          if (b.isPinned && b.title == 'Moby Dick') {
+            changed = true;
+            return b.copyWith(isPinned: false);
+          }
+          return b;
+        }).toList();
+        if (changed) {
+          await saveBooks(migrated);
+        }
+        await prefs.setBool(_sampleUnpinnedMigrationKey, true);
+      }
+      return existingSample;
+    }
 
     try {
       final byteData = await rootBundle.load('assets/dummy.epub');
@@ -273,11 +288,12 @@ class StorageService {
 
       final persistedBook = book.copyWith(
         filePath: targetFile.path,
-        isPinned: true,
+        isPinned: false,
       );
 
       await saveBook(persistedBook);
       await prefs.setBool(_firstLaunchPrefKey, true);
+      await prefs.setBool(_sampleUnpinnedMigrationKey, true);
       return persistedBook;
     } catch (e) {
       return null;
@@ -287,17 +303,10 @@ class StorageService {
   static const String _bookSettingsPrefKeyPrefix = 'foliate_book_settings_';
   static const String _globalReaderSettingsPrefKey = 'foliate_global_reader_settings';
 
-  /// Loads appearance and typography settings for a specific book by hash.
-  /// Falls back to global user preferences, or default settings if not set.
-  Future<ReaderSettings> getBookSettings(String bookHash) async {
+  /// Loads global default reading settings applied to books without custom
+  /// per-book overrides.
+  Future<ReaderSettings> getDefaultReaderSettings() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('$_bookSettingsPrefKeyPrefix$bookHash');
-    if (raw != null) {
-      try {
-        return ReaderSettings.fromJson(raw);
-      } catch (_) {}
-    }
-    // Fall back to the most recently saved global settings
     final globalRaw = prefs.getString(_globalReaderSettingsPrefKey);
     if (globalRaw != null) {
       try {
@@ -307,13 +316,41 @@ class StorageService {
     return const ReaderSettings();
   }
 
-  /// Persists appearance and typography settings specifically for a book by hash.
-  /// Also sets them as the active global defaults for subsequent books.
+  /// Persists global default reading settings without overwriting existing
+  /// book-specific settings.
+  Future<void> saveDefaultReaderSettings(ReaderSettings settings) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_globalReaderSettingsPrefKey, settings.toJson());
+  }
+
+  /// Loads appearance and typography settings for a specific book by hash.
+  /// Falls back to global default settings if no per-book override exists.
+  Future<ReaderSettings> getBookSettings(String bookHash) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('$_bookSettingsPrefKeyPrefix$bookHash');
+    if (raw != null) {
+      try {
+        return ReaderSettings.fromJson(raw);
+      } catch (_) {}
+    }
+    return getDefaultReaderSettings();
+  }
+
+  /// Persists appearance and typography settings specifically for [bookHash]
+  /// without mutating the user's global defaults.
   Future<void> saveBookSettings(String bookHash, ReaderSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
-    final jsonStr = settings.toJson();
-    await prefs.setString('$_bookSettingsPrefKeyPrefix$bookHash', jsonStr);
-    await prefs.setString(_globalReaderSettingsPrefKey, jsonStr);
+    await prefs.setString(
+      '$_bookSettingsPrefKeyPrefix$bookHash',
+      settings.toJson(),
+    );
+  }
+
+  /// Clears per-book overrides for [bookHash] and returns the active defaults.
+  Future<ReaderSettings> resetBookSettingsToDefault(String bookHash) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('$_bookSettingsPrefKeyPrefix$bookHash');
+    return getDefaultReaderSettings();
   }
 
   static const String _annotationsPrefKeyPrefix = 'foliate_annotations_';
@@ -567,45 +604,6 @@ class StorageService {
     return updated;
   }
 
-  /// Loads custom user-added OPDS catalogs from SharedPreferences.
-  Future<List<Catalog>> getCustomCatalogs() async {
-    final prefs = await SharedPreferences.getInstance();
-    final rawList = prefs.getStringList(_customCatalogsPrefKey) ?? [];
-    return rawList
-        .map((str) {
-          try {
-            return Catalog.fromJson(jsonDecode(str) as Map<String, dynamic>);
-          } catch (_) {
-            return null;
-          }
-        })
-        .whereType<Catalog>()
-        .toList();
-  }
-
-  /// Saves a custom OPDS catalog to SharedPreferences.
-  Future<void> saveCustomCatalog(Catalog catalog) async {
-    final prefs = await SharedPreferences.getInstance();
-    final current = await getCustomCatalogs();
-    final index = current.indexWhere((c) => c.id == catalog.id);
-    if (index >= 0) {
-      current[index] = catalog;
-    } else {
-      current.add(catalog);
-    }
-    final rawList = current.map((c) => jsonEncode(c.toJson())).toList();
-    await prefs.setStringList(_customCatalogsPrefKey, rawList);
-  }
-
-  /// Removes a custom OPDS catalog from SharedPreferences by its ID.
-  Future<void> removeCustomCatalog(String catalogId) async {
-    final prefs = await SharedPreferences.getInstance();
-    final current = await getCustomCatalogs();
-    current.removeWhere((c) => c.id == catalogId);
-    final rawList = current.map((c) => jsonEncode(c.toJson())).toList();
-    await prefs.setStringList(_customCatalogsPrefKey, rawList);
-  }
-
   /// Returns true if first launch onboarding has not yet been completed.
   Future<bool> isFirstLaunch() async {
     final prefs = await SharedPreferences.getInstance();
@@ -660,55 +658,6 @@ class StorageService {
       }
     }
     return booksDirectory;
-  }
-
-  /// Loads all tracked download tasks (active and history).
-  Future<List<DownloadTask>> getDownloadTasks() async {
-    final prefs = await SharedPreferences.getInstance();
-    final rawList = prefs.getStringList(_downloadHistoryPrefKey) ?? [];
-    return rawList
-        .map((str) {
-          try {
-            return DownloadTask.fromJson(str);
-          } catch (_) {
-            return null;
-          }
-        })
-        .whereType<DownloadTask>()
-        .toList();
-  }
-
-  /// Saves a list of download tasks.
-  Future<void> saveDownloadTasks(List<DownloadTask> tasks) async {
-    final prefs = await SharedPreferences.getInstance();
-    final rawList = tasks.map((t) => t.toJson()).toList();
-    await prefs.setStringList(_downloadHistoryPrefKey, rawList);
-  }
-
-  /// Saves or updates a single download task.
-  Future<void> saveDownloadTask(DownloadTask task) async {
-    final current = await getDownloadTasks();
-    final index = current.indexWhere((t) => t.id == task.id);
-    if (index >= 0) {
-      current[index] = task;
-    } else {
-      current.insert(0, task);
-    }
-    await saveDownloadTasks(current);
-  }
-
-  /// Removes a single download task by ID.
-  Future<void> removeDownloadTask(String taskId) async {
-    final current = await getDownloadTasks();
-    current.removeWhere((t) => t.id == taskId);
-    await saveDownloadTasks(current);
-  }
-
-  /// Clears finished or cancelled downloads from history.
-  Future<void> clearFinishedDownloadTasks() async {
-    final current = await getDownloadTasks();
-    current.removeWhere((t) => t.isTerminal);
-    await saveDownloadTasks(current);
   }
 
   /// Retrieves user's favorite reading niches (IDs). Defaults to default starting niches if empty.

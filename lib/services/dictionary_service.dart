@@ -345,31 +345,65 @@ class DictionaryService {
     return null;
   }
 
-  /// Look up English word definitions using Wiktionary with Free Dictionary API fallback and local cache.
+  /// Merges pronunciation metadata (`phonetic`, `audioUrl`) from [secondary]
+  /// onto [primary] when [primary] lacks it, or falls back to [secondary].
+  static DictionaryEntry? mergeEntries(
+    DictionaryEntry? primary,
+    DictionaryEntry? secondary,
+  ) {
+    if (primary == null) return secondary;
+    if (secondary == null) return primary;
+    final phonetic = (primary.phonetic?.trim().isNotEmpty ?? false)
+        ? primary.phonetic
+        : secondary.phonetic;
+    final audioUrl = (primary.audioUrl?.trim().isNotEmpty ?? false)
+        ? primary.audioUrl
+        : secondary.audioUrl;
+    return DictionaryEntry(
+      word: primary.word,
+      phonetic: phonetic,
+      audioUrl: audioUrl,
+      meanings: primary.meanings.isNotEmpty
+          ? primary.meanings
+          : secondary.meanings,
+    );
+  }
+
+  /// Look up English word definitions using Wiktionary with Free Dictionary API
+  /// phonetic/audio enrichment and local cache.
   Future<DictionaryEntry?> lookupWord(String rawWord) async {
     final word = _cleanWord(rawWord);
     if (word.isEmpty) return null;
 
-    if (_memoryCache.containsKey(word)) {
-      return _memoryCache[word];
+    DictionaryEntry? cachedFallback = _memoryCache[word];
+    if (cachedFallback != null &&
+        (cachedFallback.phonetic?.trim().isNotEmpty ?? false)) {
+      return cachedFallback;
     }
 
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final cachedJson = prefs.getString('$_prefPrefixDict$word');
-      if (cachedJson != null) {
-        final entry = DictionaryEntry.fromJson(
-            jsonDecode(cachedJson) as Map<String, dynamic>);
-        _memoryCache[word] = entry;
-        return entry;
-      }
-    } catch (_) {}
+    if (cachedFallback == null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final cachedJson = prefs.getString('$_prefPrefixDict$word');
+        if (cachedJson != null) {
+          final parsed = DictionaryEntry.fromJson(
+              jsonDecode(cachedJson) as Map<String, dynamic>);
+          cachedFallback = parsed;
+          _memoryCache[word] = parsed;
+          if (parsed.phonetic?.trim().isNotEmpty ?? false) {
+            return parsed;
+          }
+        }
+      } catch (_) {}
+    }
 
-    // Wiktionary REST API is primary: reliable, ultra-fast global CDN, 99.99% uptime.
-    DictionaryEntry? entry = await _lookupWiktionary(word);
-
-    // Fall back to Free Dictionary API if Wiktionary did not return an entry.
-    entry ??= await _lookupFreeDictionary(word);
+    // Fetch Wiktionary definitions and Free Dictionary IPA/audio in parallel so
+    // the Pronunciation section has phonetic notation whenever available.
+    final results = await Future.wait<DictionaryEntry?>([
+      _lookupWiktionary(word),
+      _lookupFreeDictionary(word),
+    ]);
+    final entry = mergeEntries(results[0], results[1]) ?? cachedFallback;
 
     if (entry != null) {
       _memoryCache[word] = entry;

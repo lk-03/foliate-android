@@ -9,16 +9,18 @@ import 'quote_card_generator_sheet.dart';
 import 'reader_hud_controls.dart';
 
 // Reusable UI helpers
-Widget _buildSectionHeader(String title) {
+Widget _buildSectionHeader(
+  BuildContext context,
+  String title,
+  FoliateThemeColors colors,
+) {
   return Padding(
     padding: const EdgeInsets.only(left: 4, bottom: 8),
     child: Text(
       title,
-      style: const TextStyle(
-        fontSize: 13,
-        fontWeight: FontWeight.bold,
-        color: AdwaitaColors.darkTextSecondary,
-        letterSpacing: -0.1,
+      style: FoliateTypography.of(context).meta.copyWith(
+        fontWeight: FontWeight.w600,
+        color: colors.textSecondary,
       ),
     ),
   );
@@ -40,22 +42,24 @@ Widget _buildCard({
 }
 
 Widget _buildStepper({
+  required BuildContext context,
   required String label,
   required String valueText,
   required VoidCallback? onDecrement,
   required VoidCallback? onIncrement,
   required FoliateThemeColors colors,
 }) {
+  final typo = FoliateTypography.of(context);
   return Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
     child: Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label, style: const TextStyle(fontSize: 14)),
+        Text(label, style: typo.body.copyWith(color: colors.textPrimary)),
         Container(
           decoration: BoxDecoration(
             color: colors.inputBackground,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(10),
             border: Border.all(color: colors.border),
           ),
           child: Row(
@@ -63,25 +67,25 @@ Widget _buildStepper({
             children: [
               IconButton(
                 icon: const Icon(Icons.remove_rounded, size: 18),
-                padding: const EdgeInsets.all(4),
-                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                tooltip: 'Decrease $label',
                 onPressed: onDecrement,
               ),
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: Text(
                   valueText,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
+                  style: typo.body.copyWith(
+                    fontWeight: FontWeight.w600,
                     fontFamily: 'monospace',
+                    color: colors.textPrimary,
                   ),
                 ),
               ),
               IconButton(
                 icon: const Icon(Icons.add_rounded, size: 18),
-                padding: const EdgeInsets.all(4),
-                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                tooltip: 'Increase $label',
                 onPressed: onIncrement,
               ),
             ],
@@ -92,429 +96,45 @@ Widget _buildStepper({
   );
 }
 
-/// Dedicated Bottom Sheet for Reader Layout, Margins, Hyphenation & Flow Mode
-class ReaderLayoutSheet extends StatefulWidget {
+/// Unified progressive Appearance, Typography & Reading Flow bottom sheet.
+class ReaderAppearanceSheet extends StatefulWidget {
   final ReaderSettings settings;
   final ValueChanged<ReaderSettings> onSettingsChanged;
-  final Color? accentColor;
-
-  const ReaderLayoutSheet({
-    super.key,
-    required this.settings,
-    required this.onSettingsChanged,
-    this.accentColor,
-  });
-
-  @override
-  State<ReaderLayoutSheet> createState() => _ReaderLayoutSheetState();
-}
-
-class _ReaderLayoutSheetState extends State<ReaderLayoutSheet> {
-  late ReaderSettings _current;
-
-  @override
-  void initState() {
-    super.initState();
-    _current = widget.settings;
-  }
-
-  void _update(ReaderSettings newSettings) {
-    setState(() => _current = newSettings);
-    widget.onSettingsChanged(newSettings);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).extension<FoliateThemeColors>() ??
-        FoliateThemeColors.dark;
-    final activeColor = widget.accentColor ?? AdwaitaColors.terracottaDark;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: colors.windowBackground,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border.all(color: colors.border),
-      ),
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.80,
-      ),
-      child: SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // Top Drag Handle
-            Container(
-              width: 38,
-              height: 4,
-              margin: const EdgeInsets.symmetric(vertical: 10),
-              decoration: BoxDecoration(
-                color: colors.border,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-
-            // Header Bar
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.close_rounded, size: 20),
-                    tooltip: 'Close layout',
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                  const Text(
-                    'Layout',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: -0.2,
-                    ),
-                  ),
-                  const SizedBox(width: 48),
-                ],
-              ),
-            ),
-            const SizedBox(height: 6),
-
-            // Sheet Body
-            Expanded(
-              child: SingleChildScrollView(
-                physics: const BouncingScrollPhysics(
-                  parent: AlwaysScrollableScrollPhysics(),
-                ),
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildSectionHeader('Page & Margins'),
-                    _buildCard(
-                      colors: colors,
-                      children: [
-                        _buildStepper(
-                          label: 'Side Margins',
-                          valueText: '${(_current.margin * 100).round()}%',
-                          onDecrement: _current.margin > 0.025
-                              ? () => _update(_current.copyWith(
-                                    margin: double.parse((_current.margin - 0.02).toStringAsFixed(2)),
-                                  ))
-                              : null,
-                          onIncrement: _current.margin < 0.20
-                              ? () => _update(_current.copyWith(
-                                    margin: double.parse((_current.margin + 0.02).toStringAsFixed(2)),
-                                  ))
-                              : null,
-                          colors: colors,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 18),
-
-                    _buildSectionHeader('Typography Layout'),
-                    _buildCard(
-                      colors: colors,
-                      children: [
-                        SwitchListTile(
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                          title: const Text('Hyphenation', style: TextStyle(fontSize: 14)),
-                          subtitle: Text(
-                            'Hyphenates long words at the end of lines',
-                            style: TextStyle(fontSize: 12, color: colors.textMuted),
-                          ),
-                          value: _current.hyphenation,
-                          activeThumbColor: activeColor,
-                          onChanged: (val) => _update(_current.copyWith(hyphenation: val)),
-                        ),
-                      ],
-                    ),
-                    _buildSectionHeader('Page Animation & Transitions'),
-                    _buildCard(
-                      colors: colors,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Page Turn Style',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  color: colors.textPrimary,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  _buildChoiceChip(
-                                    label: 'Slide',
-                                    isSelected: _current.pageAnimationMode == PageAnimationMode.slide &&
-                                        _current.pageFlipping != 'vertical',
-                                    onSelected: () => _update(_current.copyWith(
-                                      pageAnimationMode: PageAnimationMode.slide,
-                                      pageFlipping: 'horizontal',
-                                    )),
-                                    colors: colors,
-                                    activeColor: activeColor,
-                                  ),
-                                  _buildChoiceChip(
-                                    label: 'Curl',
-                                    isSelected: (_current.pageAnimationMode == PageAnimationMode.curlShader ||
-                                            _current.pageAnimationMode == PageAnimationMode.curl) &&
-                                        _current.pageFlipping != 'vertical',
-                                    onSelected: () => _update(_current.copyWith(
-                                      pageAnimationMode: PageAnimationMode.curlShader,
-                                      pageFlipping: 'horizontal',
-                                    )),
-                                    colors: colors,
-                                    activeColor: activeColor,
-                                  ),
-                                  _buildChoiceChip(
-                                    label: 'Scroll',
-                                    isSelected: _current.pageAnimationMode == PageAnimationMode.scroll ||
-                                        _current.pageFlipping == 'vertical',
-                                    onSelected: () => _update(_current.copyWith(
-                                      pageAnimationMode: PageAnimationMode.scroll,
-                                      pageFlipping: 'vertical',
-                                    )),
-                                    colors: colors,
-                                    activeColor: activeColor,
-                                  ),
-                                  _buildChoiceChip(
-                                    label: 'Fast',
-                                    isSelected: _current.pageAnimationMode == PageAnimationMode.none &&
-                                        _current.pageFlipping != 'vertical',
-                                    onSelected: () => _update(_current.copyWith(
-                                      pageAnimationMode: PageAnimationMode.none,
-                                      pageFlipping: 'horizontal',
-                                    )),
-                                    colors: colors,
-                                    activeColor: activeColor,
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 18),
-
-                    _buildSectionHeader('Flow & Columns'),
-                    _buildCard(
-                      colors: colors,
-                      children: [
-                        SwitchListTile(
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                          title: const Text('Continuous Scrolled Mode', style: TextStyle(fontSize: 14)),
-                          subtitle: Text(
-                            'Scroll vertically through chapters instead of turning pages',
-                            style: TextStyle(fontSize: 12, color: colors.textMuted),
-                          ),
-                          value: _current.pageFlipping == 'vertical',
-                          activeThumbColor: activeColor,
-                          onChanged: (val) => _update(_current.copyWith(
-                            pageFlipping: val ? 'vertical' : 'horizontal',
-                          )),
-                        ),
-                        Divider(color: colors.border, height: 1),
-                        SwitchListTile(
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                          title: const Text('Two Columns (Landscape)', style: TextStyle(fontSize: 14)),
-                          subtitle: Text(
-                            'Show two side-by-side pages in horizontal orientation',
-                            style: TextStyle(fontSize: 12, color: colors.textMuted),
-                          ),
-                          value: _current.twoPagesLandscape,
-                          activeThumbColor: activeColor,
-                          onChanged: (val) => _update(_current.copyWith(twoPagesLandscape: val)),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 18),
-
-                    _buildSectionHeader('Reading Progress Display'),
-                    _buildCard(
-                      colors: colors,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text('Display Type', style: TextStyle(fontSize: 14)),
-                              const SizedBox(height: 8),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  _buildChoiceChip(
-                                    label: 'Pages Left',
-                                    isSelected: _current.progressDisplayType == ProgressDisplayType.pagesLeftInChapter,
-                                    onSelected: () => _update(_current.copyWith(progressDisplayType: ProgressDisplayType.pagesLeftInChapter)),
-                                    colors: colors,
-                                    activeColor: activeColor,
-                                  ),
-                                  _buildChoiceChip(
-                                    label: 'Time Left',
-                                    isSelected: _current.progressDisplayType == ProgressDisplayType.timeLeftInChapter,
-                                    onSelected: () => _update(_current.copyWith(progressDisplayType: ProgressDisplayType.timeLeftInChapter)),
-                                    colors: colors,
-                                    activeColor: activeColor,
-                                  ),
-                                  _buildChoiceChip(
-                                    label: 'Percentage',
-                                    isSelected: _current.progressDisplayType == ProgressDisplayType.percentage,
-                                    onSelected: () => _update(_current.copyWith(progressDisplayType: ProgressDisplayType.percentage)),
-                                    colors: colors,
-                                    activeColor: activeColor,
-                                  ),
-                                  _buildChoiceChip(
-                                    label: 'Page Number',
-                                    isSelected: _current.progressDisplayType == ProgressDisplayType.pageNumber,
-                                    onSelected: () => _update(_current.copyWith(progressDisplayType: ProgressDisplayType.pageNumber)),
-                                    colors: colors,
-                                    activeColor: activeColor,
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        Divider(color: colors.border, height: 1),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text('Display Location', style: TextStyle(fontSize: 14)),
-                              const SizedBox(height: 8),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  _buildChoiceChip(
-                                    label: 'Bottom Center',
-                                    isSelected: _current.progressDisplayLocation == ProgressDisplayLocation.bottomCenter,
-                                    onSelected: () => _update(_current.copyWith(progressDisplayLocation: ProgressDisplayLocation.bottomCenter)),
-                                    colors: colors,
-                                    activeColor: activeColor,
-                                  ),
-                                  _buildChoiceChip(
-                                    label: 'Top Center',
-                                    isSelected: _current.progressDisplayLocation == ProgressDisplayLocation.topCenter,
-                                    onSelected: () => _update(_current.copyWith(progressDisplayLocation: ProgressDisplayLocation.topCenter)),
-                                    colors: colors,
-                                    activeColor: activeColor,
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 18),
-                    _buildSectionHeader('Screen & Reading Behavior'),
-                    _buildCard(
-                      colors: colors,
-                      children: [
-                        SwitchListTile(
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                          title: const Text('Page Scrubber Slider', style: TextStyle(fontSize: 14)),
-                          subtitle: Text(
-                            'Show bottom progress slider for fast chapter scrubbing',
-                            style: TextStyle(fontSize: 12, color: colors.textMuted),
-                          ),
-                          value: _current.showPageSlider,
-                          activeThumbColor: activeColor,
-                          onChanged: (val) => _update(_current.copyWith(
-                            showPageSlider: val,
-                            showPageSliderExplicit: true,
-                          )),
-                        ),
-                        Divider(color: colors.border, height: 1),
-                        SwitchListTile(
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                          title: const Text('Stay Awake', style: TextStyle(fontSize: 14)),
-                          subtitle: Text(
-                            'Keep screen illuminated while reading',
-                            style: TextStyle(fontSize: 12, color: colors.textMuted),
-                          ),
-                          value: _current.stayAwake,
-                          activeThumbColor: activeColor,
-                          onChanged: (val) => _update(_current.copyWith(stayAwake: val)),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildChoiceChip({
-    required String label,
-    required bool isSelected,
-    required VoidCallback onSelected,
-    required FoliateThemeColors colors,
-    required Color activeColor,
-  }) {
-    return ChoiceChip(
-      label: Text(
-        label,
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-          color: isSelected ? Colors.white : colors.textMuted,
-        ),
-      ),
-      selected: isSelected,
-      selectedColor: activeColor,
-      backgroundColor: colors.inputBackground,
-      side: BorderSide(
-        color: isSelected ? activeColor : colors.border,
-        width: 1,
-      ),
-      onSelected: (_) => onSelected(),
-    );
-  }
-}
-
-/// Detailed Bottom Sheet for Typography & Theme Customization with Live Text Preview
-class ReaderThemeCustomizeSheet extends StatefulWidget {
-  final ReaderSettings settings;
-  final ValueChanged<ReaderSettings> onSettingsChanged;
+  final String title;
+  final Future<ReaderSettings> Function()? onResetToDefaults;
   final String? sampleExcerpt;
   final Color? accentColor;
+  final double brightness;
+  final ValueChanged<double>? onBrightnessChanged;
+  final VoidCallback? onStartTts;
 
-  const ReaderThemeCustomizeSheet({
+  const ReaderAppearanceSheet({
     super.key,
     required this.settings,
     required this.onSettingsChanged,
+    this.title = 'Appearance',
+    this.onResetToDefaults,
     this.sampleExcerpt,
     this.accentColor,
+    this.brightness = 1.0,
+    this.onBrightnessChanged,
+    this.onStartTts,
   });
 
   @override
-  State<ReaderThemeCustomizeSheet> createState() => _ReaderThemeCustomizeSheetState();
+  State<ReaderAppearanceSheet> createState() => _ReaderAppearanceSheetState();
 }
 
-class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
+class _ReaderAppearanceSheetState extends State<ReaderAppearanceSheet> {
   late ReaderSettings _current;
+  late double _brightness;
   bool _isFontListExpanded = false;
 
   @override
   void initState() {
     super.initState();
     _current = widget.settings;
+    _brightness = widget.brightness;
   }
 
   void _update(ReaderSettings newSettings) {
@@ -522,7 +142,8 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
     widget.onSettingsChanged(newSettings);
   }
 
-  static const List<({String id, String label, String? flutterFamily})> _availableFonts = [
+  static const List<({String id, String label, String? flutterFamily})>
+      _availableFonts = [
     (id: 'publisher', label: 'Original', flutterFamily: null),
     (id: 'serif', label: 'Noto Serif', flutterFamily: 'Noto Serif'),
     (id: 'literata', label: 'Literata', flutterFamily: 'Literata'),
@@ -549,30 +170,37 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
     return 'Noto Serif';
   }
 
-  ({Color bg, Color text}) get _themePreviewColors {
-    for (final opt in kReaderThemeOptions) {
-      if (opt.mode == _current.theme) {
-        if (opt.mode == ReaderThemeMode.sepia) {
-          if (opt.isDark == _current.isDarkMode) {
-            return (bg: opt.bg, text: opt.text);
-          }
-          continue;
-        }
-        return (bg: opt.bg, text: opt.text);
-      }
+  bool _isThemeSelected(ReaderThemeOption opt) {
+    if (opt.mode == _current.theme) return true;
+    if (_current.theme == ReaderThemeMode.defaultTheme) {
+      return _current.isDarkMode
+          ? opt.mode == ReaderThemeMode.night
+          : opt.mode == ReaderThemeMode.day;
     }
-    if (_current.isDarkMode) {
-      return (bg: const Color(0xFF1E1D1B), text: const Color(0xFFEDEDED));
+    if (_current.theme == ReaderThemeMode.solarized &&
+        opt.mode == ReaderThemeMode.sepia) {
+      return true;
     }
-    return (bg: const Color(0xFFFFFFFF), text: const Color(0xFF1A1A1A));
+    if ((_current.theme == ReaderThemeMode.gray ||
+            _current.theme == ReaderThemeMode.gruvbox ||
+            _current.theme == ReaderThemeMode.nord) &&
+        opt.mode == ReaderThemeMode.night) {
+      return true;
+    }
+    return false;
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).extension<FoliateThemeColors>() ??
         FoliateThemeColors.dark;
-    final activeColor = widget.accentColor ?? AdwaitaColors.terracottaDark;
-    final previewColors = _themePreviewColors;
+    final typo = FoliateTypography.of(context);
+    final activeColor = widget.accentColor ??
+        AdwaitaColors.getThemeAccent(_current.theme.id, _current.isDarkMode);
+    final previewBg =
+        AdwaitaColors.getReaderBgColor(_current.theme.id, _current.isDarkMode);
+    final previewText =
+        AdwaitaColors.getReaderFgColor(_current.theme.id, _current.isDarkMode);
 
     final previewTextAlign = _current.fullJustification
         ? TextAlign.justify
@@ -581,7 +209,9 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
             : (_current.textAlign == 'right' ? TextAlign.right : TextAlign.left));
 
     final excerptText = widget.sampleExcerpt ??
-        'He sighed. \u201cBel, you have known your whole life that you cannot remain in Tyre.\u201d \u201cI am not a child,\u201d I hissed, heat rising in my cheeks...';
+        'He sighed. \u201cBel, you have known your whole life that you cannot remain in Tyre.\u201d';
+
+    final marginPct = ((_current.margin * 100).round()).clamp(4, 16);
 
     return Container(
       decoration: BoxDecoration(
@@ -590,44 +220,42 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
         border: Border.all(color: colors.border),
       ),
       constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.52,
+        maxHeight: MediaQuery.of(context).size.height * 0.84,
       ),
       child: SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Top Drag Handle
+            // Drag Handle
             Container(
               width: 38,
               height: 4,
-              margin: const EdgeInsets.symmetric(vertical: 10),
+              margin: const EdgeInsets.only(top: 10, bottom: 4),
               decoration: BoxDecoration(
                 color: colors.border,
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
 
-            // Navigation Bar
+            // Header Bar
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   IconButton(
-                    icon: const Icon(Icons.close_rounded, size: 20),
+                    icon: const Icon(Icons.close_rounded, size: 22),
+                    constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                     tooltip: 'Close',
                     onPressed: () => Navigator.of(context).pop(),
                   ),
-                  const Text(
-                    'Customize Theme',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: -0.2,
-                    ),
+                  Text(
+                    widget.title,
+                    style: typo.sectionTitle.copyWith(color: colors.textPrimary),
                   ),
                   IconButton(
                     icon: const Icon(Icons.check_rounded, size: 22),
+                    constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                     tooltip: 'Done',
                     onPressed: () => Navigator.of(context).pop(),
                   ),
@@ -635,7 +263,7 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
               ),
             ),
 
-            // Scrollable Content
+            // Scrollable progressive body
             Expanded(
               child: SingleChildScrollView(
                 physics: const BouncingScrollPhysics(
@@ -645,25 +273,15 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // --- COMPACT LIVE TEXT PREVIEW BOX ---
+                    // 1. Live Text Preview
                     AnimatedContainer(
-                      duration: const Duration(milliseconds: 200),
+                      duration: const Duration(milliseconds: 180),
                       width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                       decoration: BoxDecoration(
-                        color: previewColors.bg,
+                        color: previewBg,
                         borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: colors.border.withValues(alpha: 0.8),
-                          width: 1.0,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.12),
-                            blurRadius: 8,
-                            offset: const Offset(0, 2),
-                          ),
-                        ],
+                        border: Border.all(color: colors.border),
                       ),
                       child: Row(
                         children: [
@@ -673,23 +291,23 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
                               fontSize: 22,
                               fontFamily: _currentFlutterFamily,
                               fontWeight: _current.fontWeight >= 600
-                                  ? FontWeight.bold
-                                  : FontWeight.normal,
-                              color: previewColors.text,
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: previewText,
                             ),
                           ),
                           const SizedBox(width: 14),
                           Expanded(
                             child: AnimatedDefaultTextStyle(
-                              duration: const Duration(milliseconds: 180),
+                              duration: const Duration(milliseconds: 160),
                               style: TextStyle(
-                                fontSize: 13.5,
+                                fontSize: 14,
                                 fontFamily: _currentFlutterFamily,
                                 fontWeight: _current.fontWeight >= 600
-                                    ? FontWeight.bold
+                                    ? FontWeight.w700
                                     : FontWeight.normal,
                                 height: _current.lineHeight,
-                                color: previewColors.text.withValues(alpha: 0.92),
+                                color: previewText,
                               ),
                               textAlign: previewTextAlign,
                               child: Text(
@@ -702,29 +320,139 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 16),
 
-                    // --- TEXT SECTION ---
-                    _buildSectionHeader('Text'),
+                    // 2. Reading Theme Swatches (4 Curated Surfaces)
+                    _buildSectionHeader(context, 'Reading Theme', colors),
+                    Row(
+                      children: [
+                        for (int i = 0; i < kReaderThemeOptions.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 8),
+                          Expanded(
+                            child: _buildThemeSwatch(
+                              opt: kReaderThemeOptions[i],
+                              isSelected: _isThemeSelected(kReaderThemeOptions[i]),
+                              activeColor: activeColor,
+                              colors: colors,
+                              typo: typo,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+
+                    // 3. Quick Row: Dotted Font Size Stepper + Listen/Audio + Brightness
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DottedFontSizeStepper(
+                            currentFontSize: _current.fontSize,
+                            onFontSizeChanged: (size) =>
+                                _update(_current.copyWith(fontSize: size)),
+                            accentColor: activeColor,
+                          ),
+                        ),
+                        if (widget.onStartTts != null) ...[
+                          const SizedBox(width: 8),
+                          Material(
+                            color: colors.inputBackground,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              side: BorderSide(color: colors.border),
+                            ),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                Navigator.of(context).pop();
+                                widget.onStartTts!();
+                              },
+                              child: SizedBox(
+                                width: 52,
+                                height: 52,
+                                child: Tooltip(
+                                  message: 'Listen aloud',
+                                  child: Icon(
+                                    Icons.headphones_rounded,
+                                    size: 22,
+                                    color: activeColor,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    if (widget.onBrightnessChanged != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        height: 48,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        decoration: BoxDecoration(
+                          color: colors.inputBackground,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: colors.border),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.brightness_low_rounded,
+                                size: 18, color: colors.textMuted),
+                            Expanded(
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 3,
+                                  thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 7),
+                                  overlayShape: const RoundSliderOverlayShape(
+                                      overlayRadius: 16),
+                                  activeTrackColor: activeColor,
+                                  inactiveTrackColor: colors.border,
+                                  thumbColor: activeColor,
+                                ),
+                                child: Slider(
+                                  value: _brightness,
+                                  min: 0.2,
+                                  max: 1.0,
+                                  onChanged: (val) {
+                                    setState(() => _brightness = val);
+                                    widget.onBrightnessChanged!(val);
+                                  },
+                                ),
+                              ),
+                            ),
+                            Icon(Icons.brightness_high_rounded,
+                                size: 18, color: colors.textPrimary),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 20),
+
+                    // 4. Typography & Spacing Section
+                    _buildSectionHeader(context, 'Typography & Spacing', colors),
                     _buildCard(
                       colors: colors,
                       children: [
-                        // Font Family Selector Tile
                         ListTile(
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-                          leading: const Text(
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 4),
+                          leading: Text(
                             'Aa',
-                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                            style: typo.sectionTitle
+                                .copyWith(color: colors.textPrimary),
                           ),
-                          title: const Text('Font', style: TextStyle(fontSize: 14)),
+                          title: Text('Font',
+                              style:
+                                  typo.body.copyWith(color: colors.textPrimary)),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
                                 _currentFontLabel,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: colors.textMuted,
+                                style: typo.body.copyWith(
+                                  color: colors.textSecondary,
                                   fontFamily: _currentFlutterFamily,
                                 ),
                               ),
@@ -740,15 +468,14 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
                           ),
                           onTap: () {
                             HapticFeedback.selectionClick();
-                            setState(() => _isFontListExpanded = !_isFontListExpanded);
+                            setState(() =>
+                                _isFontListExpanded = !_isFontListExpanded);
                           },
                         ),
-
-                        // Expanded Font List (Matching Reference Image 4)
                         if (_isFontListExpanded) ...[
                           Divider(color: colors.border, height: 1),
                           Container(
-                            color: colors.surfaceCard.withValues(alpha: 0.5),
+                            color: colors.surfaceCard,
                             child: Column(
                               children: _availableFonts.map((f) {
                                 final isSelected = f.id == _current.fontFamily;
@@ -757,18 +484,25 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
                                     HapticFeedback.selectionClick();
                                     _update(_current.copyWith(fontFamily: f.id));
                                   },
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                  child: Container(
+                                    constraints:
+                                        const BoxConstraints(minHeight: 48),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 20, vertical: 12),
                                     child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
                                       children: [
                                         Text(
                                           f.label,
-                                          style: TextStyle(
-                                            fontSize: 14,
+                                          style: typo.body.copyWith(
                                             fontFamily: f.flutterFamily,
-                                            fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                                            color: isSelected ? activeColor : colors.textPrimary,
+                                            fontWeight: isSelected
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                            color: isSelected
+                                                ? activeColor
+                                                : colors.textPrimary,
                                           ),
                                         ),
                                         if (isSelected)
@@ -785,64 +519,54 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
                             ),
                           ),
                         ],
-
                         Divider(color: colors.border, height: 1),
-                        SwitchListTile(
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                          title: const Text('Override Publisher Font', style: TextStyle(fontSize: 14)),
-                          subtitle: Text(
-                            'Enforces selected font across all book chapters',
-                            style: TextStyle(fontSize: 12, color: colors.textMuted),
-                          ),
-                          value: _current.overridePublisherFont,
-                          activeThumbColor: activeColor,
-                          onChanged: (val) => _update(_current.copyWith(overridePublisherFont: val)),
-                        ),
-                        Divider(color: colors.border, height: 1),
-                        SwitchListTile(
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                          title: const Text('Bold Text', style: TextStyle(fontSize: 14)),
-                          value: _current.fontWeight >= 600,
-                          activeThumbColor: activeColor,
-                          onChanged: (val) => _update(_current.copyWith(fontWeight: val ? 700 : 400)),
-                        ),
-                        Divider(color: colors.border, height: 1),
-
-                        // Line Spacing (Moved from menu)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              const Text('Line Spacing', style: TextStyle(fontSize: 14)),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [1.2, 1.4, 1.6, 1.8, 2.0].map((lh) {
-                                  final isLh = (_current.lineHeight - lh).abs() < 0.08;
-                                  return GestureDetector(
-                                    onTap: () {
-                                      HapticFeedback.selectionClick();
-                                      _update(_current.copyWith(lineHeight: lh));
-                                    },
-                                    child: Container(
-                                      margin: const EdgeInsets.only(left: 4),
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                                      decoration: BoxDecoration(
-                                        color: isLh ? activeColor : colors.inputBackground,
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(
-                                          color: isLh ? activeColor : colors.border,
-                                        ),
-                                      ),
-                                      child: Text(
-                                        '${lh}x',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: isLh ? FontWeight.bold : FontWeight.w500,
-                                          color: isLh ? Colors.white : colors.textMuted,
-                                        ),
-                                      ),
+                        _buildStepper(
+                          context: context,
+                          label: 'Side Margins',
+                          valueText: '$marginPct%',
+                          onDecrement: marginPct > 4
+                              ? () => _update(_current.copyWith(
+                                    margin: double.parse(
+                                      ((marginPct - 2).clamp(4, 16) / 100.0)
+                                          .toStringAsFixed(2),
                                     ),
+                                  ))
+                              : null,
+                          onIncrement: marginPct < 16
+                              ? () => _update(_current.copyWith(
+                                    margin: double.parse(
+                                      ((marginPct + 2).clamp(4, 16) / 100.0)
+                                          .toStringAsFixed(2),
+                                    ),
+                                  ))
+                              : null,
+                          colors: colors,
+                        ),
+                        Divider(color: colors.border, height: 1),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Line Spacing',
+                                  style: typo.body
+                                      .copyWith(color: colors.textPrimary)),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [1.2, 1.4, 1.6, 1.8, 2.0].map((lh) {
+                                  final isLh =
+                                      (_current.lineHeight - lh).abs() < 0.08;
+                                  return _buildChoiceChip(
+                                    context: context,
+                                    label: '${lh}x',
+                                    isSelected: isLh,
+                                    onSelected: () => _update(
+                                        _current.copyWith(lineHeight: lh)),
+                                    colors: colors,
+                                    activeColor: activeColor,
                                   );
                                 }).toList(),
                               ),
@@ -850,20 +574,21 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
                           ),
                         ),
                         Divider(color: colors.border, height: 1),
-
-                        // Text Alignment (Moved from menu)
                         Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Text('Alignment', style: TextStyle(fontSize: 14)),
+                              Text('Alignment',
+                                  style: typo.body
+                                      .copyWith(color: colors.textPrimary)),
                               Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   _buildAlignIconButton(
                                     icon: Icons.format_align_justify_rounded,
-                                    tooltip: 'Full Justification',
+                                    tooltip: 'Justify',
                                     isSelected: _current.fullJustification,
                                     onTap: () => _update(_current.copyWith(
                                       fullJustification: true,
@@ -872,11 +597,12 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
                                     colors: colors,
                                     activeColor: activeColor,
                                   ),
-                                  const SizedBox(width: 6),
+                                  const SizedBox(width: 8),
                                   _buildAlignIconButton(
                                     icon: Icons.format_align_left_rounded,
                                     tooltip: 'Left Align',
-                                    isSelected: !_current.fullJustification && _current.textAlign != 'center',
+                                    isSelected: !_current.fullJustification &&
+                                        _current.textAlign != 'center',
                                     onTap: () => _update(_current.copyWith(
                                       fullJustification: false,
                                       textAlign: 'left',
@@ -884,11 +610,12 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
                                     colors: colors,
                                     activeColor: activeColor,
                                   ),
-                                  const SizedBox(width: 6),
+                                  const SizedBox(width: 8),
                                   _buildAlignIconButton(
                                     icon: Icons.format_align_center_rounded,
                                     tooltip: 'Center Align',
-                                    isSelected: !_current.fullJustification && _current.textAlign == 'center',
+                                    isSelected: !_current.fullJustification &&
+                                        _current.textAlign == 'center',
                                     onTap: () => _update(_current.copyWith(
                                       fullJustification: false,
                                       textAlign: 'center',
@@ -901,27 +628,291 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
                             ],
                           ),
                         ),
+                        Divider(color: colors.border, height: 1),
+                        SwitchListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 4),
+                          title: Text('Bold Text',
+                              style: typo.body
+                                  .copyWith(color: colors.textPrimary)),
+                          value: _current.fontWeight >= 600,
+                          activeThumbColor: activeColor,
+                          onChanged: (val) => _update(
+                              _current.copyWith(fontWeight: val ? 700 : 400)),
+                        ),
+                        Divider(color: colors.border, height: 1),
+                        SwitchListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 4),
+                          title: Text('Override Publisher Font',
+                              style: typo.body
+                                  .copyWith(color: colors.textPrimary)),
+                          subtitle: Text(
+                            'Apply selected font to all book chapters',
+                            style: typo.meta.copyWith(color: colors.textMuted),
+                          ),
+                          value: _current.overridePublisherFont,
+                          activeThumbColor: activeColor,
+                          onChanged: (val) => _update(
+                              _current.copyWith(overridePublisherFont: val)),
+                        ),
+                        Divider(color: colors.border, height: 1),
+                        SwitchListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 4),
+                          title: Text('Hyphenation',
+                              style: typo.body
+                                  .copyWith(color: colors.textPrimary)),
+                          value: _current.hyphenation,
+                          activeThumbColor: activeColor,
+                          onChanged: (val) =>
+                              _update(_current.copyWith(hyphenation: val)),
+                        ),
                       ],
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 20),
 
-                    // Reset Theme Button
+                    // 5. Reading Flow Section
+                    _buildSectionHeader(context, 'Reading Flow', colors),
+                    _buildCard(
+                      colors: colors,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Page Transition',
+                                  style: typo.body
+                                      .copyWith(color: colors.textPrimary)),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  _buildChoiceChip(
+                                    context: context,
+                                    label: 'Slide',
+                                    isSelected: _current.pageAnimationMode ==
+                                            PageAnimationMode.slide &&
+                                        _current.pageFlipping != 'vertical',
+                                    onSelected: () => _update(_current.copyWith(
+                                      pageAnimationMode:
+                                          PageAnimationMode.slide,
+                                      pageFlipping: 'horizontal',
+                                    )),
+                                    colors: colors,
+                                    activeColor: activeColor,
+                                  ),
+                                  _buildChoiceChip(
+                                    context: context,
+                                    label: 'Fade',
+                                    isSelected: _current.pageAnimationMode ==
+                                            PageAnimationMode.fade &&
+                                        _current.pageFlipping != 'vertical',
+                                    onSelected: () => _update(_current.copyWith(
+                                      pageAnimationMode: PageAnimationMode.fade,
+                                      pageFlipping: 'horizontal',
+                                    )),
+                                    colors: colors,
+                                    activeColor: activeColor,
+                                  ),
+                                  _buildChoiceChip(
+                                    context: context,
+                                    label: 'Scroll',
+                                    isSelected: _current.pageAnimationMode ==
+                                            PageAnimationMode.scroll ||
+                                        _current.pageFlipping == 'vertical',
+                                    onSelected: () => _update(_current.copyWith(
+                                      pageAnimationMode:
+                                          PageAnimationMode.scroll,
+                                      pageFlipping: 'vertical',
+                                    )),
+                                    colors: colors,
+                                    activeColor: activeColor,
+                                  ),
+                                  _buildChoiceChip(
+                                    context: context,
+                                    label: 'Instant',
+                                    isSelected: _current.pageAnimationMode ==
+                                            PageAnimationMode.none &&
+                                        _current.pageFlipping != 'vertical',
+                                    onSelected: () => _update(_current.copyWith(
+                                      pageAnimationMode: PageAnimationMode.none,
+                                      pageFlipping: 'horizontal',
+                                    )),
+                                    colors: colors,
+                                    activeColor: activeColor,
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        Divider(color: colors.border, height: 1),
+                        SwitchListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 4),
+                          title: Text('Two Columns (Landscape)',
+                              style: typo.body
+                                  .copyWith(color: colors.textPrimary)),
+                          value: _current.twoPagesLandscape,
+                          activeThumbColor: activeColor,
+                          onChanged: (val) => _update(
+                              _current.copyWith(twoPagesLandscape: val)),
+                        ),
+                        Divider(color: colors.border, height: 1),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Progress Indicator Location',
+                                  style: typo.body
+                                      .copyWith(color: colors.textPrimary)),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  _buildChoiceChip(
+                                    context: context,
+                                    label: 'Bottom Center',
+                                    isSelected:
+                                        _current.progressDisplayLocation ==
+                                            ProgressDisplayLocation
+                                                .bottomCenter,
+                                    onSelected: () => _update(_current.copyWith(
+                                      progressDisplayLocation:
+                                          ProgressDisplayLocation.bottomCenter,
+                                    )),
+                                    colors: colors,
+                                    activeColor: activeColor,
+                                  ),
+                                  _buildChoiceChip(
+                                    context: context,
+                                    label: 'Top Center',
+                                    isSelected:
+                                        _current.progressDisplayLocation ==
+                                            ProgressDisplayLocation.topCenter,
+                                    onSelected: () => _update(_current.copyWith(
+                                      progressDisplayLocation:
+                                          ProgressDisplayLocation.topCenter,
+                                    )),
+                                    colors: colors,
+                                    activeColor: activeColor,
+                                  ),
+                                  _buildChoiceChip(
+                                    context: context,
+                                    label: 'Bottom Left',
+                                    isSelected:
+                                        _current.progressDisplayLocation ==
+                                            ProgressDisplayLocation.bottomLeft,
+                                    onSelected: () => _update(_current.copyWith(
+                                      progressDisplayLocation:
+                                          ProgressDisplayLocation.bottomLeft,
+                                    )),
+                                    colors: colors,
+                                    activeColor: activeColor,
+                                  ),
+                                  _buildChoiceChip(
+                                    context: context,
+                                    label: 'Bottom Right',
+                                    isSelected:
+                                        _current.progressDisplayLocation ==
+                                            ProgressDisplayLocation.bottomRight,
+                                    onSelected: () => _update(_current.copyWith(
+                                      progressDisplayLocation:
+                                          ProgressDisplayLocation.bottomRight,
+                                    )),
+                                    colors: colors,
+                                    activeColor: activeColor,
+                                  ),
+                                  _buildChoiceChip(
+                                    context: context,
+                                    label: 'Hidden',
+                                    isSelected:
+                                        _current.progressDisplayLocation ==
+                                            ProgressDisplayLocation.hidden,
+                                    onSelected: () => _update(_current.copyWith(
+                                      progressDisplayLocation:
+                                          ProgressDisplayLocation.hidden,
+                                    )),
+                                    colors: colors,
+                                    activeColor: activeColor,
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        Divider(color: colors.border, height: 1),
+                        SwitchListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 4),
+                          title: Text('Keep Screen Awake',
+                              style: typo.body
+                                  .copyWith(color: colors.textPrimary)),
+                          value: _current.stayAwake,
+                          activeThumbColor: activeColor,
+                          onChanged: (val) =>
+                              _update(_current.copyWith(stayAwake: val)),
+                        ),
+                        Divider(color: colors.border, height: 1),
+                        SwitchListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 4),
+                          title: Text('Page Scrubber Slider',
+                              style: typo.body
+                                  .copyWith(color: colors.textPrimary)),
+                          subtitle: Text(
+                            'Show chapter scrubber when controls are open',
+                            style: typo.meta.copyWith(color: colors.textMuted),
+                          ),
+                          value: _current.showPageSlider,
+                          activeThumbColor: activeColor,
+                          onChanged: (val) => _update(_current.copyWith(
+                            showPageSlider: val,
+                            showPageSliderExplicit: true,
+                          )),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Reset
                     Center(
                       child: TextButton.icon(
-                        icon: const Icon(Icons.refresh_rounded, size: 18, color: Colors.redAccent),
-                        label: const Text(
-                          'Reset Typography',
-                          style: TextStyle(
-                            color: Colors.redAccent,
-                            fontSize: 13,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                        ),
+                        icon: const Icon(Icons.refresh_rounded,
+                            size: 18, color: AdwaitaColors.libadwaitaRed),
+                        label: Text(
+                          widget.onResetToDefaults != null
+                              ? 'Reset to Default Settings'
+                              : 'Reset Typography',
+                          style: typo.body.copyWith(
+                            color: AdwaitaColors.libadwaitaRed,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        onPressed: () {
+                        onPressed: () async {
                           HapticFeedback.mediumImpact();
+                          if (widget.onResetToDefaults != null) {
+                            final restored = await widget.onResetToDefaults!();
+                            if (mounted) {
+                              setState(() => _current = restored);
+                            }
+                            return;
+                          }
                           _update(_current.copyWith(
+                            fontSize: 16.0,
                             fontFamily: 'serif',
                             lineHeight: 1.50,
+                            margin: 0.08,
                             fullJustification: true,
                             fontWeight: 400,
                             overridePublisherFont: true,
@@ -940,6 +931,87 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
     );
   }
 
+  Widget _buildThemeSwatch({
+    required ReaderThemeOption opt,
+    required bool isSelected,
+    required Color activeColor,
+    required FoliateThemeColors colors,
+    required FoliateTypography typo,
+  }) {
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        _update(_current.copyWith(theme: opt.mode, isDarkMode: opt.isDark));
+      },
+      child: Container(
+        height: 68,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+        decoration: BoxDecoration(
+          color: opt.bg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isSelected ? activeColor : colors.border,
+            width: isSelected ? 2.5 : 1.0,
+          ),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              'Aa',
+              style: typo.sectionTitle.copyWith(
+                color: opt.text,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              opt.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: typo.meta.copyWith(
+                color: opt.text,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChoiceChip({
+    required BuildContext context,
+    required String label,
+    required bool isSelected,
+    required VoidCallback onSelected,
+    required FoliateThemeColors colors,
+    required Color activeColor,
+  }) {
+    final onActiveColor =
+        ThemeData.estimateBrightnessForColor(activeColor) == Brightness.dark
+            ? Colors.white
+            : Colors.black;
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: FoliateTypography.of(context).meta.copyWith(
+          fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+          color: isSelected ? onActiveColor : colors.textPrimary,
+        ),
+      ),
+      selected: isSelected,
+      selectedColor: activeColor,
+      backgroundColor: colors.inputBackground,
+      side: BorderSide(
+        color: isSelected ? activeColor : colors.border,
+        width: 1,
+      ),
+      materialTapTargetSize: MaterialTapTargetSize.padded,
+      onSelected: (_) => onSelected(),
+    );
+  }
+
   Widget _buildAlignIconButton({
     required IconData icon,
     required String tooltip,
@@ -948,25 +1020,34 @@ class _ReaderThemeCustomizeSheetState extends State<ReaderThemeCustomizeSheet> {
     required FoliateThemeColors colors,
     required Color activeColor,
   }) {
-    return GestureDetector(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onTap();
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: isSelected ? activeColor.withValues(alpha: 0.18) : colors.inputBackground,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: isSelected ? activeColor : colors.border,
-            width: isSelected ? 1.5 : 1.0,
-          ),
+    return Material(
+      color: isSelected
+          ? activeColor.withValues(alpha: 0.16)
+          : colors.inputBackground,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(
+          color: isSelected ? activeColor : colors.border,
+          width: isSelected ? 1.5 : 1.0,
         ),
-        child: Icon(
-          icon,
-          size: 18,
-          color: isSelected ? activeColor : colors.textMuted,
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: Tooltip(
+          message: tooltip,
+          child: SizedBox(
+            width: 48,
+            height: 48,
+            child: Icon(
+              icon,
+              size: 20,
+              color: isSelected ? activeColor : colors.textSecondary,
+            ),
+          ),
         ),
       ),
     );
@@ -2124,26 +2205,36 @@ class _ReaderAnnotationBarState extends State<ReaderAnnotationBar> {
           // Color Chips Row
           Row(
             children: [
-              for (final colorHex in Annotation.defaultColors)
-                GestureDetector(
-                  onTap: () => setState(() => _selectedColor = colorHex),
-                  child: Container(
-                    margin: const EdgeInsets.only(right: 10),
-                    width: 28,
-                    height: 28,
-                    decoration: BoxDecoration(
-                      color: _parseHex(colorHex),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: _selectedColor == colorHex
-                            ? Colors.white
-                            : Colors.transparent,
-                        width: 2.5,
-                      ),
-                    ),
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final colorHex in Annotation.defaultColors)
+                        GestureDetector(
+                          onTap: () =>
+                              setState(() => _selectedColor = colorHex),
+                          child: Container(
+                            margin: const EdgeInsets.only(right: 10),
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              color: _parseHex(colorHex),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: _selectedColor == colorHex
+                                    ? Colors.white
+                                    : Colors.transparent,
+                                width: 2.5,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
-              const Spacer(),
+              ),
               IconButton(
                 icon: Icon(
                   _showNoteField ? Icons.speaker_notes_off_rounded : Icons.note_add_rounded,

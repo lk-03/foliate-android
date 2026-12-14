@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:xml/xml.dart';
+import '../../components/reader_hud_controls.dart';
 import '../../models/annotation.dart';
 import '../../models/reader_settings.dart';
 import '../reader_engine.dart';
@@ -61,6 +62,7 @@ class NativePageContentView extends StatefulWidget {
 
 class _NativePageContentViewState extends State<NativePageContentView> {
   final List<TapGestureRecognizer> _recognizers = [];
+  double? _lastPointerYFraction;
 
   @override
   void dispose() {
@@ -87,7 +89,11 @@ class _NativePageContentViewState extends State<NativePageContentView> {
   }
 
   TapGestureRecognizer _registerTap(VoidCallback onTap) {
-    final rec = TapGestureRecognizer()..onTap = onTap;
+    final rec = TapGestureRecognizer()
+      ..onTap = () {
+        ReaderTapZoneOverlay.markInnerTapHandled(context);
+        onTap();
+      };
     _recognizers.add(rec);
     return rec;
   }
@@ -106,12 +112,15 @@ class _NativePageContentViewState extends State<NativePageContentView> {
     int? endCharOffset;
     String? quotePrefix;
     String? quoteSuffix;
+    int? matchedSliceIndex;
 
-    for (final slice in widget.page.slices) {
+    for (var sliceIdx = 0; sliceIdx < widget.page.slices.length; sliceIdx++) {
+      final slice = widget.page.slices[sliceIdx];
       if (slice is NativeTextSlice) {
         final visible = slice.visibleText;
         final localMatch = visible.indexOf(text);
         if (localMatch >= 0) {
+          matchedSliceIndex = sliceIdx;
           final sliceBase = slice.textBlock.startCharOffset + slice.localStartChar;
           startCharOffset = sliceBase + localMatch;
           endCharOffset = startCharOffset + text.length;
@@ -168,6 +177,12 @@ class _NativePageContentViewState extends State<NativePageContentView> {
       }
     }
 
+    final sliceCount = widget.page.slices.length;
+    final sliceFraction = matchedSliceIndex != null && sliceCount > 0
+        ? ((matchedSliceIndex + 0.5) / sliceCount).clamp(0.0, 1.0)
+        : 0.5;
+    final anchorYFraction = _lastPointerYFraction ?? sliceFraction;
+
     widget.onSelectionChanged(
       ReaderTextSelection(
         text: text,
@@ -178,8 +193,15 @@ class _NativePageContentViewState extends State<NativePageContentView> {
             ((startCharOffset ?? widget.page.startCharOffset) + text.length),
         quotePrefix: quotePrefix,
         quoteSuffix: quoteSuffix,
+        anchorYFraction: anchorYFraction,
       ),
     );
+  }
+
+  void _recordPointerY(PointerEvent event) {
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    if (screenHeight <= 0) return;
+    _lastPointerYFraction = (event.position.dy / screenHeight).clamp(0.0, 1.0);
   }
 
   @override
@@ -201,10 +223,15 @@ class _NativePageContentViewState extends State<NativePageContentView> {
 
     if (!widget.wrapInSelectionArea) return column;
 
-    return SelectionArea(
-      contextMenuBuilder: (_, _) => const SizedBox.shrink(),
-      onSelectionChanged: _handleSelectionChanged,
-      child: column,
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _recordPointerY,
+      onPointerMove: _recordPointerY,
+      child: SelectionArea(
+        contextMenuBuilder: (_, _) => const SizedBox.shrink(),
+        onSelectionChanged: _handleSelectionChanged,
+        child: column,
+      ),
     );
   }
 
@@ -617,7 +644,17 @@ class _InlineArchiveImageState extends State<_InlineArchiveImage> {
   }
 
   @override
+  void didUpdateWidget(covariant _InlineArchiveImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.archivePath != widget.archivePath) {
+      _future = widget.loadAssetBytes(widget.archivePath);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final decodeHeight = (widget.height * dpr).round().clamp(32, 512);
     return FutureBuilder<Uint8List?>(
       future: _future,
       builder: (context, snap) {
@@ -628,6 +665,8 @@ class _InlineArchiveImageState extends State<_InlineArchiveImage> {
         return Image.memory(
           bytes,
           height: widget.height,
+          cacheHeight: decodeHeight,
+          gaplessPlayback: true,
           fit: BoxFit.contain,
           errorBuilder: (_, _, _) => const SizedBox.shrink(),
         );
@@ -660,6 +699,15 @@ class _NativeImageWidgetState extends State<_NativeImageWidget> {
     final path = widget.slice.imageBlock.archivePath;
     if (path != null) {
       _bytesFuture = widget.loadAssetBytes(path);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _NativeImageWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextPath = widget.slice.imageBlock.archivePath;
+    if (oldWidget.slice.imageBlock.archivePath != nextPath) {
+      _bytesFuture = nextPath != null ? widget.loadAssetBytes(nextPath) : null;
     }
   }
 
@@ -723,6 +771,9 @@ class _NativeImageWidgetState extends State<_NativeImageWidget> {
               ),
             );
           }
+          final dpr = MediaQuery.devicePixelRatioOf(context);
+          final decodeWidth =
+              (widget.slice.displayWidth * dpr).round().clamp(64, 2048);
           return GestureDetector(
             onTap: () => _openLightbox(context, bytes: bytes),
             child: ConstrainedBox(
@@ -732,6 +783,9 @@ class _NativeImageWidgetState extends State<_NativeImageWidget> {
               ),
               child: Image.memory(
                 bytes,
+                width: widget.slice.displayWidth,
+                cacheWidth: decodeWidth,
+                gaplessPlayback: true,
                 fit: BoxFit.contain,
                 errorBuilder: (_, _, _) => Text(
                   block.altText ?? '[Image]',
@@ -996,6 +1050,7 @@ class _NativeTableWidget extends StatelessWidget {
   });
 
   void _openWideTableModal(BuildContext context) {
+    ReaderTapZoneOverlay.markInnerTapHandled(context);
     final table = slice.tableBlock;
     showModalBottomSheet<void>(
       context: context,

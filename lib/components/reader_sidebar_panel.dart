@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../theme/theme.dart';
@@ -156,20 +157,12 @@ class ReaderSidebarPanel extends StatelessWidget {
                   ),
                   IconButton(
                     icon: Icon(
-                      Icons.edit_outlined,
+                      Icons.chevron_left_rounded,
                       size: 20,
-                      color: panelType == ReaderSidePanelType.annotations
-                          ? primaryAccent
-                          : colors.textSecondary,
+                      color: colors.textSecondary,
                     ),
-                    tooltip: 'Annotations & Notes',
-                    onPressed: () {
-                      onPanelTypeChanged?.call(
-                        panelType == ReaderSidePanelType.annotations
-                            ? ReaderSidePanelType.toc
-                            : ReaderSidePanelType.annotations,
-                      );
-                    },
+                    tooltip: 'Collapse Sidebar',
+                    onPressed: onClose,
                   ),
                 ],
               ),
@@ -189,21 +182,7 @@ class ReaderSidebarPanel extends StatelessWidget {
                       width: 34,
                       height: 48,
                       color: colors.activePill,
-                      child: book.coverUri != null && book.coverUri!.isNotEmpty
-                          ? Image.asset(
-                              book.coverUri!,
-                              fit: BoxFit.cover,
-                              errorBuilder: (ctx, err, stack) => Icon(
-                                Icons.menu_book_rounded,
-                                size: 18,
-                                color: colors.textSecondary,
-                              ),
-                            )
-                          : Icon(
-                              Icons.menu_book_rounded,
-                              size: 18,
-                              color: colors.textSecondary,
-                            ),
+                      child: _buildCoverThumbnail(book.coverUri, colors),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -228,7 +207,7 @@ class ReaderSidebarPanel extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 11,
+                            fontSize: 12,
                             color: colors.textSecondary,
                           ),
                         ),
@@ -369,6 +348,33 @@ class ReaderSidebarPanel extends StatelessWidget {
     );
   }
 
+  Widget _buildCoverThumbnail(String? coverUri, FoliateThemeColors colors) {
+    final fallback = Icon(
+      Icons.menu_book_rounded,
+      size: 18,
+      color: colors.textSecondary,
+    );
+    if (coverUri == null || coverUri.isEmpty) {
+      return fallback;
+    }
+    if (coverUri.startsWith('assets/')) {
+      return Image.asset(
+        coverUri,
+        fit: BoxFit.cover,
+        errorBuilder: (ctx, err, stack) => fallback,
+      );
+    }
+    final file = File(coverUri);
+    if (!file.existsSync()) {
+      return fallback;
+    }
+    return Image.file(
+      file,
+      fit: BoxFit.cover,
+      errorBuilder: (ctx, err, stack) => fallback,
+    );
+  }
+
   Widget _buildTOCItemTile(
     TOCItem item,
     int depth,
@@ -383,7 +389,7 @@ class ReaderSidebarPanel extends StatelessWidget {
           margin: const EdgeInsets.symmetric(vertical: 2),
           child: Material(
             color: isSelected
-                ? AdwaitaColors.foliateGreen.withValues(alpha: 0.22)
+                ? primaryAccent.withValues(alpha: 0.22)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(8),
             child: ListTile(
@@ -396,7 +402,7 @@ class ReaderSidebarPanel extends StatelessWidget {
             leading: Icon(
               Icons.chevron_right_rounded,
               size: 14,
-              color: isSelected ? AdwaitaColors.foliateGreen : colors.textMuted,
+              color: isSelected ? primaryAccent : colors.textMuted,
             ),
             title: Text(
               item.label.trim(),
@@ -411,7 +417,7 @@ class ReaderSidebarPanel extends StatelessWidget {
             trailing: item.pageNumber != null
                 ? Text(
                     '${item.pageNumber}',
-                    style: TextStyle(fontSize: 11, color: colors.textMuted),
+                    style: TextStyle(fontSize: 12, color: colors.textMuted),
                   )
                 : null,
             onTap: () {
@@ -463,7 +469,7 @@ class ReaderSidebarPanel extends StatelessWidget {
             ),
             subtitle: Text(
               '${b.percentage.round()}%',
-              style: TextStyle(fontSize: 11, color: colors.textMuted),
+              style: TextStyle(fontSize: 12, color: colors.textMuted),
             ),
             trailing: onDeleteBookmark != null
                 ? IconButton(
@@ -506,7 +512,7 @@ class ReaderSidebarPanel extends StatelessWidget {
             title: const Text('Two-page spread', style: TextStyle(fontSize: 13)),
             subtitle: Text(
               'Show two pages side by side on wide screens',
-              style: TextStyle(fontSize: 11, color: colors.textMuted),
+              style: TextStyle(fontSize: 12, color: colors.textMuted),
             ),
             value: settings.twoPagesLandscape,
             activeThumbColor: primaryAccent,
@@ -621,7 +627,12 @@ class ReaderSidebarPanel extends StatelessWidget {
       itemCount: annotations.length,
       itemBuilder: (context, index) {
         final ann = annotations[index];
-        final highlightColor = Color(int.tryParse(ann.color) ?? 0xFFFFEB3B);
+        final cleanHex = ann.color.trim().replaceAll('#', '');
+        final parsedHex = cleanHex.length == 6
+            ? int.tryParse('FF$cleanHex', radix: 16)
+            : (cleanHex.length == 8 ? int.tryParse(cleanHex, radix: 16) : null);
+        final highlightColor =
+            Color(parsedHex ?? int.tryParse(ann.color) ?? 0xFFFFE066);
 
         return Container(
           margin: const EdgeInsets.only(bottom: 8),
@@ -645,7 +656,7 @@ class ReaderSidebarPanel extends StatelessWidget {
                 Text(
                   ann.note!,
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 12,
                     fontStyle: FontStyle.italic,
                     color: colors.textSecondary,
                   ),
@@ -772,7 +783,7 @@ class _SidebarSearchWidgetState extends State<_SidebarSearchWidget> {
                       child: Text(
                         '$totalMatches matches found',
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           fontWeight: FontWeight.bold,
                           color: widget.primaryAccent,
                         ),
@@ -818,7 +829,7 @@ class _SidebarSearchWidgetState extends State<_SidebarSearchWidget> {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           text: TextSpan(
-                            style: TextStyle(fontSize: 11, color: widget.colors.textPrimary),
+                            style: TextStyle(fontSize: 12, color: widget.colors.textPrimary),
                             children: [
                               TextSpan(text: match.excerpt.pre),
                               TextSpan(

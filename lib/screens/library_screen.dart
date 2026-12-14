@@ -39,36 +39,56 @@ class LibraryScreen extends StatefulWidget {
 class _LibraryScreenState extends State<LibraryScreen>
     with AutomaticKeepAliveClientMixin {
   LibraryCategory _selectedCategory = LibraryCategory.all;
-  bool _isImporting = false;
-  ImportProgress? _currentProgress;
 
   @override
   bool get wantKeepAlive => true;
 
   List<Book> get _filteredBooks {
+    final List<Book> base;
     switch (_selectedCategory) {
       case LibraryCategory.reading:
-        return widget.books
+        base = widget.books
             .where((b) => b.percentage > 0 && b.percentage < 100)
             .toList();
       case LibraryCategory.favorites:
-        return widget.books.where((b) => b.isFavorite).toList();
+        base = widget.books.where((b) => b.isFavorite).toList();
       case LibraryCategory.pinned:
-        return widget.books.where((b) => b.isPinned).toList();
+        base = widget.books.where((b) => b.isPinned).toList();
       case LibraryCategory.finished:
-        return widget.books.where((b) => b.percentage >= 100).toList();
+        base = widget.books.where((b) => b.percentage >= 100).toList();
       case LibraryCategory.all:
-        return widget.books;
+        base = widget.books;
     }
+
+    // Always float pinned books to the top while preserving relative order.
+    if (base.isEmpty || _selectedCategory == LibraryCategory.pinned) {
+      return base;
+    }
+    final pinned = <Book>[];
+    final unpinned = <Book>[];
+    for (final book in base) {
+      if (book.isPinned) {
+        pinned.add(book);
+      } else {
+        unpinned.add(book);
+      }
+    }
+    return [...pinned, ...unpinned];
   }
 
-  void _showImportOptions(BuildContext context, FoliateThemeColors colors) {
+  void _showBookActionsSheet(
+    BuildContext context,
+    Book book,
+    FoliateThemeColors colors,
+    Color primaryAccent,
+  ) {
+    final typo = FoliateTypography.of(context);
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       builder: (ctx) {
         return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: colors.headerBar,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
@@ -83,64 +103,82 @@ class _LibraryScreenState extends State<LibraryScreen>
                   child: Container(
                     width: 38,
                     height: 4,
-                    margin: const EdgeInsets.only(bottom: 16),
+                    margin: const EdgeInsets.only(bottom: 12),
                     decoration: BoxDecoration(
-                      color: colors.textMuted.withValues(alpha: 0.4),
+                      color: colors.border,
                       borderRadius: BorderRadius.circular(2),
                     ),
                   ),
                 ),
-                const Text(
-                  'Add to Library',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 16),
-                Material(
-                  color: colors.surfaceCard,
-                  borderRadius: BorderRadius.circular(14),
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                    leading: Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: colors.activePill,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Icon(Icons.file_present_rounded, color: Colors.white, size: 22),
-                    ),
-                    title: const Text('Add File(s)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                    subtitle: Text('Pick single or multiple .epub files', style: TextStyle(fontSize: 12, color: colors.textMuted)),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      _importFiles();
-                    },
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Text(
+                    book.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: typo.sectionTitle.copyWith(color: colors.textPrimary),
                   ),
                 ),
-                const SizedBox(height: 10),
-                Material(
-                  color: colors.surfaceCard,
-                  borderRadius: BorderRadius.circular(14),
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                    leading: Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: colors.activePill,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Icon(Icons.folder_open_rounded, color: Colors.white, size: 22),
-                    ),
-                    title: const Text('Link Library Folder', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                    subtitle: Text('Auto-syncs new books on app launch & refresh', style: TextStyle(fontSize: 12, color: colors.textMuted)),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      _importFolder();
-                    },
+                const SizedBox(height: 12),
+                ListTile(
+                  leading: Icon(
+                    Icons.info_outline_rounded,
+                    color: primaryAccent,
                   ),
+                  title: Text(
+                    'Book Info & Metadata',
+                    style: typo.body.copyWith(color: colors.textPrimary),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _showBookInfoSheet(context, book, colors, primaryAccent);
+                  },
                 ),
-                const SizedBox(height: 8),
+                ListTile(
+                  leading: Icon(
+                    book.isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                    color: primaryAccent,
+                  ),
+                  title: Text(
+                    book.isPinned ? 'Unpin from Top' : 'Pin to Top',
+                    style: typo.body.copyWith(color: colors.textPrimary),
+                  ),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await StorageService.instance.togglePinned(book.hash);
+                    widget.onBooksChanged?.call();
+                  },
+                ),
+                ListTile(
+                  leading: Icon(
+                    book.isFavorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                    color: primaryAccent,
+                  ),
+                  title: Text(
+                    book.isFavorite ? 'Remove from Favorites' : 'Add to Favorites',
+                    style: typo.body.copyWith(color: colors.textPrimary),
+                  ),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await StorageService.instance.toggleFavorite(book.hash);
+                    widget.onBooksChanged?.call();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(
+                    Icons.delete_outline_rounded,
+                    color: AdwaitaColors.libadwaitaRed,
+                  ),
+                  title: Text(
+                    'Remove from Library',
+                    style: typo.body.copyWith(color: AdwaitaColors.libadwaitaRed),
+                  ),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await StorageService.instance.removeBook(book.hash);
+                    widget.onBooksChanged?.call();
+                  },
+                ),
               ],
             ),
           ),
@@ -149,65 +187,209 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
-  Future<void> _importFiles() async {
-    setState(() => _isImporting = true);
-    final imported = await FolderSyncService.instance.pickAndImportFiles(
-      onProgress: (p) {
-        if (mounted) setState(() => _currentProgress = p);
+  void _showBookInfoSheet(
+    BuildContext context,
+    Book initialBook,
+    FoliateThemeColors colors,
+    Color primaryAccent,
+  ) {
+    final typo = FoliateTypography.of(context);
+    var currentBook = initialBook;
+    var isRefreshing = false;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final sizeLabel = currentBook.fileSize != null
+                ? '${(currentBook.fileSize! / (1024 * 1024)).toStringAsFixed(2)} MB'
+                : 'Unknown';
+
+            Widget infoRow(String label, String? value) {
+              if (value == null || value.trim().isEmpty) {
+                return const SizedBox.shrink();
+              }
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: 96,
+                      child: Text(
+                        label,
+                        style: typo.meta.copyWith(color: colors.textSecondary),
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        value,
+                        style: typo.body.copyWith(
+                          color: colors.textPrimary,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            return Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
+              ),
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: colors.headerBar,
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(24)),
+                border: Border.all(color: colors.border),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 38,
+                        height: 4,
+                        margin: const EdgeInsets.only(bottom: 14),
+                        decoration: BoxDecoration(
+                          color: colors.border,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            currentBook.title,
+                            style: typo.sectionTitle
+                                .copyWith(color: colors.textPrimary),
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: isRefreshing
+                              ? null
+                              : () async {
+                                  setSheetState(() => isRefreshing = true);
+                                  try {
+                                    final bytes = await StorageService.instance
+                                        .getBookBytes(currentBook);
+                                    if (bytes != null && bytes.isNotEmpty) {
+                                      final coversDir = await StorageService
+                                          .instance.coversDirectory;
+                                      final fresh =
+                                          await EpubService.parseEpubBytes(
+                                        bytes: bytes,
+                                        sourceFilePath: currentBook.filePath,
+                                        coversDir: coversDir,
+                                      );
+                                      final merged = currentBook.copyWith(
+                                        title: fresh.title,
+                                        author: fresh.author,
+                                        coverUri: fresh.coverUri ??
+                                            currentBook.coverUri,
+                                        description: fresh.description,
+                                        publisher: fresh.publisher,
+                                        language: fresh.language,
+                                        publishedDate: fresh.publishedDate,
+                                        subjects: fresh.subjects,
+                                        fileSize:
+                                            fresh.fileSize ?? currentBook.fileSize,
+                                      );
+                                      await StorageService.instance
+                                          .saveBook(merged);
+                                      widget.onBooksChanged?.call();
+                                      if (ctx.mounted) {
+                                        setSheetState(() {
+                                          currentBook = merged;
+                                        });
+                                      }
+                                    }
+                                  } finally {
+                                    if (ctx.mounted) {
+                                      setSheetState(() => isRefreshing = false);
+                                    }
+                                  }
+                                },
+                          icon: isRefreshing
+                              ? SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: primaryAccent,
+                                  ),
+                                )
+                              : Icon(
+                                  Icons.refresh_rounded,
+                                  size: 18,
+                                  color: primaryAccent,
+                                ),
+                          label: Text(
+                            'Refresh Metadata',
+                            style: typo.meta.copyWith(
+                              color: primaryAccent,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            infoRow('Author', currentBook.author),
+                            infoRow('Publisher', currentBook.publisher),
+                            infoRow('Language', currentBook.language),
+                            infoRow('Published', currentBook.publishedDate),
+                            infoRow('File Size', sizeLabel),
+                            if (currentBook.subjects.isNotEmpty)
+                              infoRow(
+                                'Subjects',
+                                currentBook.subjects.join(', '),
+                              ),
+                            if (currentBook.description != null &&
+                                currentBook.description!.trim().isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                'Description',
+                                style: typo.meta
+                                    .copyWith(color: colors.textSecondary),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                currentBook.description!,
+                                style: typo.body.copyWith(
+                                  color: colors.textPrimary,
+                                  fontSize: 14,
+                                  height: 1.45,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
       },
     );
-    if (mounted) {
-      setState(() {
-        _isImporting = false;
-        _currentProgress = null;
-      });
-      if (imported.isNotEmpty) {
-        widget.onBooksChanged?.call();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Imported ${imported.length} new book${imported.length == 1 ? '' : 's'}'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
-    }
-  }
-
-  Future<void> _importFolder() async {
-    final hasPerm = await StoragePermissionService.ensurePermission(context);
-    if (!hasPerm) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Storage access is required to link and scan folders'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
-      return;
-    }
-
-    setState(() => _isImporting = true);
-    final imported = await FolderSyncService.instance.pickAndLinkFolder(
-      onProgress: (p) {
-        if (mounted) setState(() => _currentProgress = p);
-      },
-    );
-    if (mounted) {
-      setState(() {
-        _isImporting = false;
-        _currentProgress = null;
-      });
-      widget.onBooksChanged?.call();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(imported.isNotEmpty
-              ? 'Linked folder: added ${imported.length} book${imported.length == 1 ? '' : 's'}'
-              : 'Folder linked (all books up to date or already added)'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-    }
   }
 
   @override
@@ -215,6 +397,7 @@ class _LibraryScreenState extends State<LibraryScreen>
     super.build(context);
     final colors = Theme.of(context).extension<FoliateThemeColors>() ??
         FoliateThemeColors.dark;
+    final typo = FoliateTypography.of(context);
     final primaryAccent = Theme.of(context).colorScheme.primary;
     final filtered = _filteredBooks;
 
@@ -223,16 +406,17 @@ class _LibraryScreenState extends State<LibraryScreen>
       body: Column(
         children: [
           // Filter Category Pills
-          SizedBox(
-            height: 48,
-            child: ListView.separated(
-              physics: const BouncingScrollPhysics(),
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              itemCount: LibraryCategory.values.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 8),
-              itemBuilder: (context, index) {
-                final cat = LibraryCategory.values[index];
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            child: SizedBox(
+              height: 40,
+              child: ListView.separated(
+                physics: const BouncingScrollPhysics(),
+                scrollDirection: Axis.horizontal,
+                itemCount: LibraryCategory.values.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  final cat = LibraryCategory.values[index];
                   final isSelected = _selectedCategory == cat;
 
                   return GestureDetector(
@@ -243,23 +427,18 @@ class _LibraryScreenState extends State<LibraryScreen>
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: isSelected
-                            ? primaryAccent.withValues(alpha: 0.18)
-                            : colors.surfaceCard,
+                            ? primaryAccent.withValues(alpha: 0.16)
+                            : colors.inputBackground,
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: isSelected ? primaryAccent : colors.border,
-                          width: isSelected ? 1.4 : 1.0,
-                        ),
                       ),
                       child: Text(
                         cat.label,
-                        style: TextStyle(
-                          fontSize: 12,
+                        style: typo.meta.copyWith(
                           fontWeight:
-                              isSelected ? FontWeight.bold : FontWeight.normal,
+                              isSelected ? FontWeight.w700 : FontWeight.w500,
                           color: isSelected
                               ? primaryAccent
-                              : colors.textMuted,
+                              : colors.textSecondary,
                         ),
                       ),
                     ),
@@ -267,55 +446,9 @@ class _LibraryScreenState extends State<LibraryScreen>
                 },
               ),
             ),
+          ),
 
-          // Import Progress Indicator (if active)
-          if (_isImporting && _currentProgress != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              child: Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: colors.surfaceCard,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: colors.border),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Importing ${_currentProgress!.current} of ${_currentProgress!.total}...',
-                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                        ),
-                        Text(
-                          '${_currentProgress!.importedCount} added',
-                          style: TextStyle(fontSize: 11, color: colors.textMuted),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    LinearProgressIndicator(
-                      value: _currentProgress!.total > 0
-                          ? _currentProgress!.current / _currentProgress!.total
-                          : null,
-                      backgroundColor: colors.inputBackground,
-                      valueColor: AlwaysStoppedAnimation(primaryAccent),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _currentProgress!.currentTitle,
-                      style: TextStyle(fontSize: 11, color: colors.textMuted),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-          // 3-Column Books Grid with Pull-to-Refresh
+          // Responsive Books Grid with Pull-to-Refresh (2-column floor on narrow phones)
           Expanded(
             child: RefreshIndicator(
               onRefresh: () async {
@@ -334,33 +467,51 @@ class _LibraryScreenState extends State<LibraryScreen>
                           child: Center(
                             child: Text(
                               'No books in ${_selectedCategory.label}',
-                              style: TextStyle(color: colors.textMuted),
+                              style: typo.body.copyWith(color: colors.textMuted),
                             ),
                           ),
                         ),
                       ],
                     )
-                  : GridView.builder(
-                      physics: const BouncingScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 80),
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: (MediaQuery.of(context).size.width / 135).clamp(3, 8).toInt(),
-                        childAspectRatio: 0.52,
-                        crossAxisSpacing: 12,
-                        mainAxisSpacing: 16,
-                      ),
-                      itemCount: filtered.length,
-                      itemBuilder: (context, index) {
-                        final book = filtered[index];
-                        return BookCard(
-                          book: book,
-                          onTap: () async {
-                            await Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (context) => ReaderScreen(book: book),
+                  : LayoutBuilder(
+                      builder: (context, constraints) {
+                        final width = constraints.maxWidth;
+                        final crossAxisCount = width < 420
+                            ? 2
+                            : (width < 650
+                                ? 3
+                                : (width / 160).clamp(3, 6).toInt());
+                        return GridView.builder(
+                          physics: const BouncingScrollPhysics(),
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 92),
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: crossAxisCount,
+                            childAspectRatio: 0.56,
+                            crossAxisSpacing: 16,
+                            mainAxisSpacing: 20,
+                          ),
+                          itemCount: filtered.length,
+                          itemBuilder: (context, index) {
+                            final book = filtered[index];
+                            return BookCard(
+                              book: book,
+                              onTap: () async {
+                                await Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (context) =>
+                                        ReaderScreen(book: book),
+                                  ),
+                                );
+                                widget.onBooksChanged?.call();
+                              },
+                              onLongPress: () => _showBookActionsSheet(
+                                context,
+                                book,
+                                colors,
+                                primaryAccent,
                               ),
                             );
-                            widget.onBooksChanged?.call();
                           },
                         );
                       },
@@ -368,13 +519,6 @@ class _LibraryScreenState extends State<LibraryScreen>
             ),
           ),
         ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: primaryAccent,
-        foregroundColor: Colors.white,
-        onPressed: widget.onAddBook ?? () => _showImportOptions(context, colors),
-        icon: const Icon(Icons.add_rounded),
-        label: const Text('Add Book'),
       ),
     );
   }

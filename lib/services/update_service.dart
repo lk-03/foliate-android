@@ -9,7 +9,7 @@ import '../models/app_update_info.dart';
 /// streaming progress, and launching the native Android package installer.
 class UpdateService {
   static const String defaultRepository = 'lk-03/foliate-android';
-  static const String currentAppVersion = '1.2.0-test.1+3';
+  static const String currentAppVersion = '1.2.0+4';
 
   static UpdateService? _instance;
   static UpdateService get instance => _instance ??= UpdateService._();
@@ -31,7 +31,7 @@ class UpdateService {
                 headers: {
                   'Accept': 'application/vnd.github.v3+json',
                   'User-Agent':
-                      'Foliate/1.0.0 (Android; +https://github.com/lk-03/foliate-android)',
+                      'Foliate/1.2.0 (Android; +https://github.com/lk-03/foliate-android)',
                 },
               ),
             );

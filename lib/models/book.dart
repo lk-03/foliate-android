@@ -19,6 +19,11 @@ class Book {
   final bool isFavorite;
   final bool isPinned;
   final int? fileSize;
+  final String? description;
+  final String? publisher;
+  final String? language;
+  final String? publishedDate;
+  final List<String> subjects;
 
   const Book({
     required this.hash,
@@ -37,6 +42,11 @@ class Book {
     this.isFavorite = false,
     this.isPinned = false,
     this.fileSize,
+    this.description,
+    this.publisher,
+    this.language,
+    this.publishedDate,
+    this.subjects = const [],
   });
 
   /// Formatted integer percentage between 0 and 100
@@ -72,6 +82,11 @@ class Book {
     bool? isFavorite,
     bool? isPinned,
     int? fileSize,
+    String? description,
+    String? publisher,
+    String? language,
+    String? publishedDate,
+    List<String>? subjects,
   }) {
     return Book(
       hash: hash ?? this.hash,
@@ -90,6 +105,11 @@ class Book {
       isFavorite: isFavorite ?? this.isFavorite,
       isPinned: isPinned ?? this.isPinned,
       fileSize: fileSize ?? this.fileSize,
+      description: description ?? this.description,
+      publisher: publisher ?? this.publisher,
+      language: language ?? this.language,
+      publishedDate: publishedDate ?? this.publishedDate,
+      subjects: subjects ?? this.subjects,
     );
   }
 
@@ -111,6 +131,11 @@ class Book {
       'isFavorite': isFavorite,
       'isPinned': isPinned,
       'fileSize': fileSize,
+      if (description != null) 'description': description,
+      if (publisher != null) 'publisher': publisher,
+      if (language != null) 'language': language,
+      if (publishedDate != null) 'publishedDate': publishedDate,
+      if (subjects.isNotEmpty) 'subjects': subjects,
     };
   }
 
@@ -132,6 +157,15 @@ class Book {
       isFavorite: map['isFavorite'] as bool? ?? false,
       isPinned: map['isPinned'] as bool? ?? false,
       fileSize: (map['fileSize'] as num?)?.toInt(),
+      description: map['description'] as String?,
+      publisher: map['publisher'] as String?,
+      language: map['language'] as String?,
+      publishedDate: map['publishedDate'] as String?,
+      subjects: (map['subjects'] as List?)
+              ?.whereType<String>()
+              .where((s) => s.trim().isNotEmpty)
+              .toList() ??
+          const [],
     );
   }
 

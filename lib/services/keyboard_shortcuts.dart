@@ -46,7 +46,7 @@ class DismissOrEscapeIntent extends Intent {
   const DismissOrEscapeIntent();
 }
 
-/// Intent to navigate to a specific tab index in the main shell (0 to 4).
+/// Intent to navigate to a specific tab index in the 3-tab main shell (0 to 2).
 class NavigateShellTabIntent extends Intent {
   final int tabIndex;
   const NavigateShellTabIntent(this.tabIndex);
@@ -80,13 +80,11 @@ class FoliateShortcuts {
     const SingleActivator(LogicalKeyboardKey.escape): const DismissOrEscapeIntent(),
   };
 
-  /// Default keyboard shortcuts for MainShell tab navigation.
+  /// Default keyboard shortcuts for MainShell 3-tab navigation.
   static final Map<ShortcutActivator, Intent> shellShortcuts = {
     const SingleActivator(LogicalKeyboardKey.digit1, control: true): const NavigateShellTabIntent(0),
     const SingleActivator(LogicalKeyboardKey.digit2, control: true): const NavigateShellTabIntent(1),
     const SingleActivator(LogicalKeyboardKey.digit3, control: true): const NavigateShellTabIntent(2),
-    const SingleActivator(LogicalKeyboardKey.digit4, control: true): const NavigateShellTabIntent(3),
-    const SingleActivator(LogicalKeyboardKey.digit5, control: true): const NavigateShellTabIntent(4),
 
     const SingleActivator(LogicalKeyboardKey.keyH, control: true): const NavigateShellTabIntent(0),
     const SingleActivator(LogicalKeyboardKey.keyL, control: true): const NavigateShellTabIntent(1),

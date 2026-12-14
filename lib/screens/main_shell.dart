@@ -4,11 +4,10 @@ import '../components/components.dart';
 import '../models/models.dart';
 import '../services/services.dart';
 import '../theme/theme.dart';
+import '../utils/layout_helper.dart';
 import 'annotations_screen.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
-import 'open_libraries_screen.dart';
-import 'profile_screen.dart';
 import 'reader_screen.dart';
 
 /// Top-level mobile navigation shell hosting the Swipeable PageView,
@@ -132,22 +131,105 @@ class _MainShellState extends State<MainShell> {
   }
 
   void _navigateToPage(int index) {
-    if (_currentIndex == index) return;
+    final target = index.clamp(0, 2);
+    if (_currentIndex == target) return;
     HapticFeedback.selectionClick();
-    setState(() => _currentIndex = index);
-    if (index == 0 || index == 4) {
+    setState(() => _currentIndex = target);
+    if (target == 0) {
       _reloadHabits();
     }
-    if (index == 3) {
+    if (target == 2) {
       _reloadAnnotations();
     }
     if (_pageController.hasClients) {
-      _pageController.jumpToPage(index);
+      _pageController.jumpToPage(target);
     }
   }
 
   ReadingHabits _readingHabits = const ReadingHabits();
   List<Annotation> _annotations = [];
+  ImportProgress? _importProgress;
+
+  void _openImportSheet() {
+    showBookImportSheet(
+      context,
+      onImportFiles: _importFiles,
+      onImportFolder: _importFolder,
+    );
+  }
+
+  Future<void> _importFiles() async {
+    final imported = await FolderSyncService.instance.pickAndImportFiles(
+      onProgress: (p) {
+        if (mounted) setState(() => _importProgress = p);
+      },
+    );
+    if (!mounted) return;
+    setState(() => _importProgress = null);
+    if (imported.isNotEmpty) {
+      await _reloadBooks();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Imported ${imported.length} new book${imported.length == 1 ? '' : 's'}',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Future<void> _importFolder() async {
+    final hasPerm = await StoragePermissionService.ensurePermission(context);
+    if (!hasPerm) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Storage access is required to link and scan folders'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+      return;
+    }
+
+    final imported = await FolderSyncService.instance.pickAndLinkFolder(
+      onProgress: (p) {
+        if (mounted) setState(() => _importProgress = p);
+      },
+    );
+    if (!mounted) return;
+    setState(() => _importProgress = null);
+    await _reloadBooks();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          imported.isNotEmpty
+              ? 'Linked folder: added ${imported.length} book${imported.length == 1 ? '' : 's'}'
+              : 'Folder linked (all books up to date or already added)',
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Widget? _buildImportFab(Color primaryAccent) {
+    if (_currentIndex != 0 && _currentIndex != 1) return null;
+    final fgColor =
+        ThemeData.estimateBrightnessForColor(primaryAccent) == Brightness.dark
+            ? Colors.white
+            : Colors.black;
+    return FloatingActionButton(
+      onPressed: _openImportSheet,
+      tooltip: 'Add Book',
+      backgroundColor: primaryAccent,
+      foregroundColor: fgColor,
+      shape: const CircleBorder(),
+      child: const Icon(Icons.add_rounded, size: 26),
+    );
+  }
 
   String get _currentTitle {
     switch (_currentIndex) {
@@ -156,11 +238,7 @@ class _MainShellState extends State<MainShell> {
       case 1:
         return 'Library';
       case 2:
-        return 'Explore';
-      case 3:
-        return 'Annotations';
-      case 4:
-        return 'Profile';
+        return 'Highlights';
       default:
         return 'Foliate';
     }
@@ -172,7 +250,6 @@ class _MainShellState extends State<MainShell> {
         books: _books,
         readingHabits: _readingHabits,
         onNavigateToLibrary: () => _navigateToPage(1),
-        onNavigateToExplore: () => _navigateToPage(2),
         onBooksChanged: () async {
           await _reloadBooks();
           await _reloadHabits();
@@ -188,13 +265,13 @@ class _MainShellState extends State<MainShell> {
       ),
       LibraryScreen(
         books: _books,
+        onAddBook: _openImportSheet,
         onRefresh: () async {
           await _autoScanLinkedFolders();
           await _reloadBooks();
         },
         onBooksChanged: _reloadBooks,
       ),
-      const OpenLibrariesScreen(),
       AnnotationsScreen(
         annotations: _annotations,
         booksMap: booksMap,
@@ -212,23 +289,6 @@ class _MainShellState extends State<MainShell> {
           }
         },
       ),
-      ProfileScreen(
-        books: _books,
-        readingHabits: _readingHabits,
-        onDailyGoalChanged: (newMins) async {
-          final updated = await StorageService.instance.updateDailyReadingGoal(newMins);
-          setState(() => _readingHabits = updated);
-        },
-        onYearlyGoalChanged: (newTarget) async {
-          final updated = await StorageService.instance.updateYearlyReadingGoal(newTarget);
-          setState(() => _readingHabits = updated);
-        },
-        onRescanStorage: () async {
-          await _autoScanLinkedFolders();
-          await _reloadBooks();
-          await _reloadHabits();
-        },
-      ),
     ];
   }
 
@@ -239,7 +299,7 @@ class _MainShellState extends State<MainShell> {
     final primaryAccent = Theme.of(context).colorScheme.primary;
     final booksMap = {for (final b in _books) b.hash: b};
     final pages = _buildPages(booksMap);
-    final isWide = MediaQuery.of(context).size.width >= 850;
+    final isWide = FoliateLayout.useDesktopChrome(context);
 
     return Shortcuts(
       shortcuts: FoliateShortcuts.shellShortcuts,
@@ -267,6 +327,9 @@ class _MainShellState extends State<MainShell> {
                       Expanded(
                         child: Scaffold(
                           backgroundColor: colors.windowBackground,
+                          floatingActionButton: _buildImportFab(primaryAccent),
+                          floatingActionButtonLocation:
+                              FloatingActionButtonLocation.endFloat,
                           appBar: PreferredSize(
                             preferredSize: const Size.fromHeight(54),
                             child: Container(
@@ -281,37 +344,27 @@ class _MainShellState extends State<MainShell> {
                                     const SizedBox(width: 20),
                                     Text(
                                       _currentTitle,
-                                      style: const TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.bold,
-                                        letterSpacing: -0.2,
+                                      style: FoliateTypography.of(context).sectionTitle.copyWith(
+                                        color: colors.textPrimary,
                                       ),
                                     ),
-                                    const Spacer(),
-                                    const DownloadHudButton(inAppBar: true),
-                                    IconButton(
-                                      icon: const Icon(Icons.palette_outlined, size: 22),
-                                      tooltip: 'App Theme & Accent',
-                                      onPressed: () => AppThemeSheet.show(context),
-                                    ),
-                                    IconButton(
-                                      icon: const Icon(Icons.settings_outlined, size: 22),
-                                      tooltip: 'Settings & Storage',
-                                      onPressed: () => SettingsSheet.show(
-                                        context,
-                                        onRescan: () async {
-                                          await _autoScanLinkedFolders();
-                                          await _reloadBooks();
-                                        },
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
                                   ],
                                 ),
                               ),
                             ),
                           ),
-                          body: pages[_currentIndex],
+                          body: Column(
+                            children: [
+                              if (_importProgress != null)
+                                BookImportProgressBanner(
+                                  progress: _importProgress!,
+                                ),
+                              Expanded(
+                                child: pages[
+                                    _currentIndex.clamp(0, pages.length - 1)],
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ],
@@ -319,6 +372,9 @@ class _MainShellState extends State<MainShell> {
                 )
               : Scaffold(
                   backgroundColor: colors.windowBackground,
+                  floatingActionButton: _buildImportFab(primaryAccent),
+                  floatingActionButtonLocation:
+                      FloatingActionButtonLocation.endFloat,
                   // Mobile Top App Bar
                   appBar: PreferredSize(
                     preferredSize: const Size.fromHeight(54),
@@ -339,22 +395,15 @@ class _MainShellState extends State<MainShell> {
                             const SizedBox(width: 12),
                             Text(
                               _currentTitle,
-                              style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                                letterSpacing: -0.2,
+                              style: FoliateTypography.of(context).sectionTitle.copyWith(
+                                color: colors.textPrimary,
                               ),
                             ),
                             const Spacer(),
-                            const DownloadHudButton(inAppBar: true),
-                            IconButton(
-                              icon: const Icon(Icons.palette_outlined, size: 22),
-                              tooltip: 'App Theme & Accent',
-                              onPressed: () => AppThemeSheet.show(context),
-                            ),
                             IconButton(
                               icon: const Icon(Icons.settings_outlined, size: 22),
-                              tooltip: 'Settings & Storage',
+                              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                              tooltip: 'Settings',
                               onPressed: () => SettingsSheet.show(
                                 context,
                                 onRescan: () async {
@@ -371,26 +420,34 @@ class _MainShellState extends State<MainShell> {
                   ),
 
                   // Swipeable PageView Body
-                  body: PageView(
-                    controller: _pageController,
-                    physics: const BouncingScrollPhysics(),
-                    onPageChanged: (index) {
-                      if (_currentIndex == index) return;
-                      HapticFeedback.selectionClick();
-                      setState(() {
-                        _currentIndex = index;
-                      });
-                      if (index == 0 || index == 4) {
-                        _reloadHabits();
-                      }
-                      if (index == 3) {
-                        _reloadAnnotations();
-                      }
-                    },
-                    children: pages,
+                  body: Column(
+                    children: [
+                      if (_importProgress != null)
+                        BookImportProgressBanner(progress: _importProgress!),
+                      Expanded(
+                        child: PageView(
+                          controller: _pageController,
+                          physics: const BouncingScrollPhysics(),
+                          onPageChanged: (index) {
+                            if (_currentIndex == index) return;
+                            HapticFeedback.selectionClick();
+                            setState(() {
+                              _currentIndex = index;
+                            });
+                            if (index == 0) {
+                              _reloadHabits();
+                            }
+                            if (index == 2) {
+                              _reloadAnnotations();
+                            }
+                          },
+                          children: pages,
+                        ),
+                      ),
+                    ],
                   ),
 
-                  // Stitch Signature Bottom Navigation Bar
+                  // Clean 3-tab Bottom Navigation Bar
                   bottomNavigationBar: _buildStitchBottomBar(colors, primaryAccent),
                 ),
         ),
@@ -399,12 +456,11 @@ class _MainShellState extends State<MainShell> {
   }
 
   Widget _buildDesktopSidebar(FoliateThemeColors colors, Color primaryAccent) {
+    final typo = FoliateTypography.of(context);
     final navItems = [
       (index: 0, label: 'Home', icon: Icons.home_outlined, selectedIcon: Icons.home_rounded),
       (index: 1, label: 'Library', icon: Icons.auto_stories_outlined, selectedIcon: Icons.auto_stories_rounded),
-      (index: 2, label: 'Explore', icon: Icons.explore_outlined, selectedIcon: Icons.explore_rounded),
-      (index: 3, label: 'Annotations', icon: Icons.bookmarks_outlined, selectedIcon: Icons.bookmarks_rounded),
-      (index: 4, label: 'Profile', icon: Icons.person_outline_rounded, selectedIcon: Icons.person_rounded),
+      (index: 2, label: 'Highlights', icon: Icons.bookmarks_outlined, selectedIcon: Icons.bookmarks_rounded),
     ];
 
     return Container(
@@ -422,13 +478,9 @@ class _MainShellState extends State<MainShell> {
                 children: [
                   AppLogo(size: 30, accentColor: primaryAccent),
                   const SizedBox(width: 12),
-                  const Text(
+                  Text(
                     'Foliate',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: -0.2,
-                    ),
+                    style: typo.sectionTitle.copyWith(color: colors.textPrimary),
                   ),
                 ],
               ),
@@ -462,10 +514,9 @@ class _MainShellState extends State<MainShell> {
                               const SizedBox(width: 12),
                               Text(
                                 item.label,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                                  color: isSelected ? primaryAccent : colors.textMuted,
+                                style: typo.body.copyWith(
+                                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                                  color: isSelected ? primaryAccent : colors.textSecondary,
                                 ),
                               ),
                             ],
@@ -478,34 +529,27 @@ class _MainShellState extends State<MainShell> {
               ),
             ),
 
-            // Bottom Theme & Settings Tiles
+            // Bottom Settings Tile
             Padding(
               padding: const EdgeInsets.all(10),
               child: Material(
                 color: Colors.transparent,
-                child: Column(
-                  children: [
-                    ListTile(
-                      dense: true,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      leading: const Icon(Icons.palette_outlined, size: 20),
-                      title: const Text('Theme', style: TextStyle(fontSize: 13)),
-                      onTap: () => AppThemeSheet.show(context),
-                    ),
-                    ListTile(
-                      dense: true,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      leading: const Icon(Icons.settings_outlined, size: 20),
-                      title: const Text('Settings', style: TextStyle(fontSize: 13)),
-                      onTap: () => SettingsSheet.show(
-                        context,
-                        onRescan: () async {
-                          await _autoScanLinkedFolders();
-                          await _reloadBooks();
-                        },
-                      ),
-                    ),
-                  ],
+                child: ListTile(
+                  dense: true,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8)),
+                  leading: const Icon(Icons.settings_outlined, size: 20),
+                  title: Text(
+                    'Settings',
+                    style: typo.body.copyWith(color: colors.textPrimary),
+                  ),
+                  onTap: () => SettingsSheet.show(
+                    context,
+                    onRescan: () async {
+                      await _autoScanLinkedFolders();
+                      await _reloadBooks();
+                    },
+                  ),
                 ),
               ),
             ),
@@ -516,6 +560,11 @@ class _MainShellState extends State<MainShell> {
   }
 
   Widget _buildStitchBottomBar(FoliateThemeColors colors, Color primaryAccent) {
+    final typo = FoliateTypography.of(context);
+    final onActivePill =
+        ThemeData.estimateBrightnessForColor(primaryAccent) == Brightness.dark
+            ? Colors.white
+            : Colors.black;
     final items = [
       (
         index: 0,
@@ -531,21 +580,9 @@ class _MainShellState extends State<MainShell> {
       ),
       (
         index: 2,
-        label: 'Explore',
-        icon: Icons.explore_outlined,
-        selectedIcon: Icons.explore_rounded,
-      ),
-      (
-        index: 3,
-        label: 'Annotations',
+        label: 'Highlights',
         icon: Icons.bookmarks_outlined,
         selectedIcon: Icons.bookmarks_rounded,
-      ),
-      (
-        index: 4,
-        label: 'Profile',
-        icon: Icons.person_outline_rounded,
-        selectedIcon: Icons.person_rounded,
       ),
     ];
 
@@ -576,14 +613,12 @@ class _MainShellState extends State<MainShell> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      // Stitch signature pill highlight with smooth pop-up & pop-out animation
                       SizedBox(
                         width: 56,
                         height: 30,
                         child: Stack(
                           alignment: Alignment.center,
                           children: [
-                            // Smooth pop-up / pop-out pill highlight
                             AnimatedScale(
                               scale: isSelected ? 1.0 : 0.0,
                               duration: Duration(milliseconds: isSelected ? 220 : 160),
@@ -602,8 +637,6 @@ class _MainShellState extends State<MainShell> {
                                 ),
                               ),
                             ),
-
-                            // Icon with smooth scale and color response
                             AnimatedScale(
                               scale: isSelected ? 1.0 : 0.92,
                               duration: Duration(milliseconds: isSelected ? 200 : 150),
@@ -611,7 +644,7 @@ class _MainShellState extends State<MainShell> {
                               child: Icon(
                                 isSelected ? item.selectedIcon : item.icon,
                                 size: 20,
-                                color: isSelected ? Colors.white : colors.textMuted,
+                                color: isSelected ? onActivePill : colors.textMuted,
                               ),
                             ),
                           ],
@@ -621,11 +654,9 @@ class _MainShellState extends State<MainShell> {
                       AnimatedDefaultTextStyle(
                         duration: const Duration(milliseconds: 180),
                         curve: Curves.easeOut,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                        style: typo.meta.copyWith(
+                          fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                           color: isSelected ? primaryAccent : colors.textMuted,
-                          letterSpacing: -0.1,
                         ),
                         child: Text(
                           item.label,

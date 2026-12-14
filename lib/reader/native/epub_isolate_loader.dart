@@ -648,12 +648,12 @@ Map<String, dynamic> _parsePackageMetadataInWorker(
       ? opfPath.substring(0, opfPath.lastIndexOf('/') + 1)
       : '';
 
-  final title = opfDoc
-          .findAllElements('dc:title')
-          .firstOrNull
-          ?.innerText
-          .trim() ??
-      opfDoc.findAllElements('title').firstOrNull?.innerText.trim() ??
+  final title = opfDoc.descendants
+          .whereType<XmlElement>()
+          .where((el) => el.name.local.toLowerCase() == 'title')
+          .map((el) => el.innerText.trim())
+          .where((t) => t.isNotEmpty)
+          .firstOrNull ??
       'Untitled Book';
 
   var isFixedLayout = false;

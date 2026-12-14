@@ -286,7 +286,7 @@ void main() {
       expect(find.text('Desktop Native Reader'), findsNothing);
 
       // 2. Verify mobile overlays are omitted on wide screens
-      expect(find.byType(FloatingReaderCapsule), findsNothing);
+      expect(find.byType(ReaderTopBar), findsNothing);
       expect(find.byType(ReaderPageSliderBar), findsNothing);
 
       // 3. Verify left sidebar is docked on desktop

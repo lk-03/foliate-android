@@ -652,6 +652,28 @@ class _ChapterAstBuilder {
     return false;
   }
 
+  void _emitImgElement(
+    XmlElement imgEl, {
+    required List<int> domPath,
+    String? caption,
+  }) {
+    final src = imgEl.getAttribute('src');
+    if (src == null || src.isEmpty) return;
+    blocks.add(
+      EpubImageBlock(
+        id: 'ch${spineIndex}_b${_blockCounter++}',
+        domPath: domPath,
+        startCharOffset: charCursor,
+        endCharOffset: charCursor,
+        archivePath: EpubBlockParser._resolvePath(archivePath, src),
+        altText: imgEl.getAttribute('alt'),
+        caption: caption != null && caption.isNotEmpty ? caption : null,
+        intrinsicWidth: _parseNumericLength(imgEl.getAttribute('width')),
+        intrinsicHeight: _parseNumericLength(imgEl.getAttribute('height')),
+      ),
+    );
+  }
+
   void _visitBlockElement(
     XmlElement el, {
     required String tag,
@@ -673,21 +695,7 @@ class _ChapterAstBuilder {
     }
 
     if (tag == 'img') {
-      final src = el.getAttribute('src');
-      if (src != null && src.isNotEmpty) {
-        blocks.add(
-          EpubImageBlock(
-            id: 'ch${spineIndex}_b${_blockCounter++}',
-            domPath: domPath,
-            startCharOffset: charCursor,
-            endCharOffset: charCursor,
-            archivePath: EpubBlockParser._resolvePath(archivePath, src),
-            altText: el.getAttribute('alt'),
-            intrinsicWidth: double.tryParse(el.getAttribute('width') ?? ''),
-            intrinsicHeight: double.tryParse(el.getAttribute('height') ?? ''),
-          ),
-        );
-      }
+      _emitImgElement(el, domPath: domPath);
       return;
     }
 
@@ -701,21 +709,8 @@ class _ChapterAstBuilder {
       final svgEl = el.findAllElements('svg').firstOrNull;
       final caption = el.findAllElements('figcaption').firstOrNull?.innerText.trim();
       if (imgEl != null) {
-        final src = imgEl.getAttribute('src');
-        if (src != null && src.isNotEmpty) {
-          blocks.add(
-            EpubImageBlock(
-              id: 'ch${spineIndex}_b${_blockCounter++}',
-              domPath: domPath,
-              startCharOffset: charCursor,
-              endCharOffset: charCursor,
-              archivePath: EpubBlockParser._resolvePath(archivePath, src),
-              altText: imgEl.getAttribute('alt'),
-              caption: caption != null && caption.isNotEmpty ? caption : null,
-            ),
-          );
-          return;
-        }
+        _emitImgElement(imgEl, domPath: domPath, caption: caption);
+        return;
       } else if (svgEl != null) {
         _emitSvgBlock(svgEl, domPath: domPath, caption: caption);
         return;
@@ -747,14 +742,62 @@ class _ChapterAstBuilder {
     );
   }
 
+  static double? _parseNumericLength(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim().toLowerCase();
+    if (trimmed.isEmpty || trimmed.endsWith('%')) return null;
+    final numMatch = RegExp(r'^(\d+(?:\.\d+)?)(?:px)?$').firstMatch(trimmed);
+    if (numMatch == null) return null;
+    return double.tryParse(numMatch.group(1)!);
+  }
+
+  static ({double? width, double? height}) _extractSvgDimensions(XmlElement el) {
+    var w = _parseNumericLength(el.getAttribute('width'));
+    var h = _parseNumericLength(el.getAttribute('height'));
+    if (w == null || h == null) {
+      final viewBox = el.getAttribute('viewBox');
+      if (viewBox != null && viewBox.trim().isNotEmpty) {
+        final parts = viewBox
+            .trim()
+            .split(RegExp(r'[\s,]+'))
+            .map(double.tryParse)
+            .toList();
+        if (parts.length == 4 &&
+            parts[2] != null &&
+            parts[3] != null &&
+            parts[2]! > 0 &&
+            parts[3]! > 0) {
+          w ??= parts[2];
+          h ??= parts[3];
+        }
+      }
+    }
+    return (width: w, height: h);
+  }
+
+  static String? _extractSvgImageHref(XmlElement svgEl) {
+    final imageEl = svgEl.descendants
+        .whereType<XmlElement>()
+        .where((e) => e.name.local.toLowerCase() == 'image')
+        .firstOrNull;
+    if (imageEl == null) return null;
+    for (final attr in imageEl.attributes) {
+      if (attr.name.local.toLowerCase() == 'href' &&
+          attr.value.trim().isNotEmpty) {
+        return attr.value.trim();
+      }
+    }
+    return null;
+  }
+
   void _emitSvgBlock(
     XmlElement svgEl, {
     required List<int> domPath,
     String? caption,
   }) {
+    final dims = _extractSvgDimensions(svgEl);
     // Check for embedded raster <image xlink:href="..."> first (common EPUB cover pattern)
-    final imageEl = svgEl.findAllElements('image').firstOrNull;
-    final href = imageEl?.getAttribute('xlink:href') ?? imageEl?.getAttribute('href');
+    final href = _extractSvgImageHref(svgEl);
     if (href != null && href.isNotEmpty) {
       blocks.add(
         EpubImageBlock(
@@ -764,6 +807,8 @@ class _ChapterAstBuilder {
           endCharOffset: charCursor,
           archivePath: EpubBlockParser._resolvePath(archivePath, href),
           caption: caption,
+          intrinsicWidth: dims.width,
+          intrinsicHeight: dims.height,
         ),
       );
       return;
@@ -777,6 +822,8 @@ class _ChapterAstBuilder {
         endCharOffset: charCursor,
         svgMarkup: svgEl.toXmlString(),
         caption: caption,
+        intrinsicWidth: dims.width,
+        intrinsicHeight: dims.height,
       ),
     );
   }
@@ -788,6 +835,14 @@ class _ChapterAstBuilder {
     required CssStyleRule css,
   }) {
     final runs = <EpubInlineRun>[];
+    final imageMeta = <({
+      String? archivePath,
+      String? svgMarkup,
+      String? altText,
+      double? width,
+      double? height,
+      List<int> domPath,
+    })>[];
     final blockStart = charCursor;
     final blockText = StringBuffer();
 
@@ -858,6 +913,45 @@ class _ChapterAstBuilder {
             final start = charCursor;
             charCursor += 1;
             blockText.write('\uFFFC');
+            imageMeta.add((
+              archivePath: resolved,
+              svgMarkup: null,
+              altText: node.getAttribute('alt'),
+              width: _parseNumericLength(node.getAttribute('width')),
+              height: _parseNumericLength(node.getAttribute('height')),
+              domPath: currentPath,
+            ));
+            runs.add(
+              EpubInlineRun(
+                text: '\uFFFC',
+                css: elCss,
+                inlineImageArchivePath: resolved,
+                domPath: currentPath,
+                startCharOffset: start,
+                endCharOffset: start + 1,
+              ),
+            );
+          }
+          return;
+        }
+
+        if (elTag == 'svg') {
+          final dims = _extractSvgDimensions(node);
+          final href = _extractSvgImageHref(node);
+          final resolved =
+              href != null ? EpubBlockParser._resolvePath(archivePath, href) : null;
+          final start = charCursor;
+          charCursor += 1;
+          blockText.write('\uFFFC');
+          imageMeta.add((
+            archivePath: resolved,
+            svgMarkup: resolved == null ? node.toXmlString() : null,
+            altText: null,
+            width: dims.width,
+            height: dims.height,
+            domPath: currentPath,
+          ));
+          if (resolved != null) {
             runs.add(
               EpubInlineRun(
                 text: '\uFFFC',
@@ -918,6 +1012,30 @@ class _ChapterAstBuilder {
       } else {
         collect(n, currentCss: css, currentPath: domPath);
       }
+    }
+
+    final hasProseText = runs.any(
+      (r) => r.inlineImageArchivePath == null && r.text.trim().isNotEmpty,
+    );
+
+    if (!hasProseText && imageMeta.isNotEmpty) {
+      charCursor = blockStart;
+      for (final img in imageMeta) {
+        blocks.add(
+          EpubImageBlock(
+            id: 'ch${spineIndex}_b${_blockCounter++}',
+            domPath: img.domPath,
+            startCharOffset: charCursor,
+            endCharOffset: charCursor,
+            archivePath: img.archivePath,
+            svgMarkup: img.svgMarkup,
+            altText: img.altText,
+            intrinsicWidth: img.width,
+            intrinsicHeight: img.height,
+          ),
+        );
+      }
+      return;
     }
 
     final plain = blockText.toString().trimRight();

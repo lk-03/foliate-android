@@ -4,23 +4,14 @@ import '../components/components.dart';
 import '../models/models.dart';
 import '../services/services.dart';
 import '../theme/theme.dart';
-import 'catalog_browser_screen.dart';
 import 'reader_screen.dart';
 
-/// Reinvented Apple Books & Stitch inspired Home Dashboard.
-/// Features:
-/// 1. Hero greeting with live streak flame and "Currently Reading" card with 1-tap Resume.
-/// 2. Continue Reading horizontal carousel of 3-5 active books with tactile 2:3 covers.
-/// 3. Open Library Gems horizontal carousel with public domain classics.
-/// 4. Explore Horizons interactive genre recommendation row.
-/// 5. Reading Insights tracker: daily goal ring, day streak, weekly consistency, and annual challenge.
-/// 6. Books Read in [Year] overview with year navigation down to account creation year.
+/// Home Dashboard focused on Hero Resume, Continue Reading, and Reading Insights.
 class HomeScreen extends StatefulWidget {
   final List<Book> books;
   final ReadingHabits? readingHabits;
   final int? accountCreationYear;
   final VoidCallback onNavigateToLibrary;
-  final VoidCallback? onNavigateToExplore;
   final VoidCallback? onBooksChanged;
   final ValueChanged<int>? onDailyGoalChanged;
   final ValueChanged<int>? onYearlyGoalChanged;
@@ -31,7 +22,6 @@ class HomeScreen extends StatefulWidget {
     this.readingHabits,
     this.accountCreationYear,
     required this.onNavigateToLibrary,
-    this.onNavigateToExplore,
     this.onBooksChanged,
     this.onDailyGoalChanged,
     this.onYearlyGoalChanged,
@@ -43,23 +33,19 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   String _userName = 'Reader';
-  String _selectedGenre = 'All';
   int _accountCreationYear = 2024;
-  List<String> _userNiches = ReadingNiche.defaultNicheIds;
 
   @override
   void initState() {
     super.initState();
     _loadAccountCreationYear();
     _loadUserName();
-    _loadUserNiches();
   }
 
   @override
   void didUpdateWidget(covariant HomeScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     _loadUserName();
-    _loadUserNiches();
   }
 
   Future<void> _loadUserName() async {
@@ -73,13 +59,6 @@ class _HomeScreenState extends State<HomeScreen> {
     final year = await StorageService.instance.getAccountCreationYear();
     if (mounted) {
       setState(() => _accountCreationYear = year);
-    }
-  }
-
-  Future<void> _loadUserNiches() async {
-    final niches = await StorageService.instance.getFavoriteNiches();
-    if (mounted) {
-      setState(() => _userNiches = niches);
     }
   }
 
@@ -104,77 +83,60 @@ class _HomeScreenState extends State<HomeScreen> {
     return '$dayName, $monthName ${now.day}';
   }
 
-  List<CuratedBook> _getFilteredHorizons() {
-    final recommendations =
-        RecommendationService.instance.getPersonalizedRecommendations(
-      favoriteNiches: _userNiches,
-      localBooks: widget.books,
-      selectedFilter: _selectedGenre,
-    );
-    return recommendations.take(5).toList();
-  }
-
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).extension<FoliateThemeColors>() ??
         FoliateThemeColors.dark;
+    final typo = FoliateTypography.of(context);
     final primaryAccent = Theme.of(context).colorScheme.primary;
 
     final habits = widget.readingHabits ?? const ReadingHabits();
 
-    // Sort books: Pinned first, then by lastReadAt or percentage
+    // Sort strictly by most recently read/updated so Continue Reading shows the last book opened
     final sortedBooks = List<Book>.from(widget.books)
       ..sort((a, b) {
-        if (a.isPinned && !b.isPinned) return -1;
-        if (!a.isPinned && b.isPinned) return 1;
-        return (b.lastReadAt ?? 0).compareTo(a.lastReadAt ?? 0);
+        final aTime = a.lastReadAt ?? a.updatedAt ?? a.addedAt;
+        final bTime = b.lastReadAt ?? b.updatedAt ?? b.addedAt;
+        return bTime.compareTo(aTime);
       });
 
     final recentBooks = sortedBooks.take(5).toList();
     final currentBook = recentBooks.isNotEmpty ? recentBooks.first : null;
 
-    final activeNicheLabels = _userNiches.map((id) {
-      final niche = ReadingNiche.findById(id);
-      return niche?.shortLabel ?? id;
-    }).toList();
-
-    final genres = [
-      'All',
-      ...activeNicheLabels,
-    ];
-
     return ListView(
       physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 92),
       children: [
         // 1. Top Header: Date, Greeting, and Streak Flame Pill
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _getFormattedDate().toUpperCase(),
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 1.0,
-                    color: primaryAccent,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _getFormattedDate().toUpperCase(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: typo.meta.copyWith(
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 0.8,
+                      color: primaryAccent,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  '${_getGreeting()}, $_userName',
-                  style: const TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: -0.4,
+                  const SizedBox(height: 3),
+                  Text(
+                    '${_getGreeting()}, $_userName',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: typo.display,
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
+            const SizedBox(width: 8),
 
             // Streak Flame Pill
             Container(
@@ -250,116 +212,9 @@ class _HomeScreenState extends State<HomeScreen> {
         else
           _buildEmptyLibraryPrompt(colors),
 
-        // 4. Section: Explore Horizons (Recommending new tastes by genre)
-        _buildSectionHeader(
-          title: 'Explore Horizons',
-          subtitle: 'Selected genres based on your evolving tastes',
-          actionText: 'Customize',
-          onAction: () async {
-            final updated = await NicheSelectorSheet.show(
-              context,
-              initialSelectedNiches: _userNiches,
-            );
-            if (updated != null && mounted) {
-              setState(() {
-                _userNiches = updated;
-                _selectedGenre = 'All';
-              });
-            }
-          },
-          colors: colors,
-        ),
-        const SizedBox(height: 10),
-
-        // Genre Filter Chips Row
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          physics: const BouncingScrollPhysics(),
-          child: Row(
-            children: [
-              ...genres.map((g) {
-                final isSelected = _selectedGenre == g;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8.0),
-                  child: FilterChip(
-                    label: Text(g),
-                    selected: isSelected,
-                    showCheckmark: false,
-                    backgroundColor: colors.inputBackground,
-                    selectedColor: primaryAccent.withValues(alpha: 0.18),
-                    side: BorderSide(
-                      color: isSelected
-                          ? primaryAccent
-                          : colors.border.withValues(alpha: 0.4),
-                      width: isSelected ? 1.4 : 1.0,
-                    ),
-                    labelStyle: TextStyle(
-                      fontSize: 12,
-                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                      color: isSelected ? primaryAccent : colors.textPrimary,
-                    ),
-                    onSelected: (selected) {
-                      setState(() {
-                        _selectedGenre = g;
-                      });
-                    },
-                  ),
-                );
-              }),
-              Padding(
-                padding: const EdgeInsets.only(right: 8.0),
-                child: ActionChip(
-                  avatar: Icon(Icons.tune_rounded, size: 14, color: primaryAccent),
-                  label: const Text('Edit Niches'),
-                  backgroundColor: colors.inputBackground,
-                  side: BorderSide(color: colors.border.withValues(alpha: 0.4)),
-                  labelStyle: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: primaryAccent,
-                  ),
-                  onPressed: () async {
-                    final updated = await NicheSelectorSheet.show(
-                      context,
-                      initialSelectedNiches: _userNiches,
-                    );
-                    if (updated != null && mounted) {
-                      setState(() {
-                        _userNiches = updated;
-                        _selectedGenre = 'All';
-                      });
-                    }
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-
-        const SizedBox(height: 14),
-
-        // Curated Horizons Horizontal Carousel with "See More" at the end
-        SizedBox(
-          height: 330,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            physics: const BouncingScrollPhysics(),
-            itemCount: _getFilteredHorizons().length + 1,
-            separatorBuilder: (_, _) => const SizedBox(width: 14),
-            itemBuilder: (context, idx) {
-              final horizons = _getFilteredHorizons();
-              if (idx < horizons.length) {
-                final book = horizons[idx];
-                return CuratedBookCard(book: book);
-              }
-              return _buildSeeMoreCard(context, colors, primaryAccent);
-            },
-          ),
-        ),
-
         const SizedBox(height: 28),
 
-        // 6. Section: Reading Insights & Habits Tracker
+        // 4. Section: Reading Insights & Habits Tracker
         ReadingInsightsCard(
           habits: habits,
           activeBook: currentBook,
@@ -536,9 +391,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     Text(
                       'CURRENTLY READING',
                       style: TextStyle(
-                        fontSize: 10,
+                        fontSize: 12,
                         fontWeight: FontWeight.bold,
-                        letterSpacing: 0.5,
+                        letterSpacing: 0.4,
                         color: colors.textMuted,
                       ),
                     ),
@@ -628,7 +483,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Import an EPUB or explore curated public domain classics below.',
+                  'Import an EPUB or link a folder to start reading.',
                   style: TextStyle(fontSize: 12, color: colors.textMuted),
                 ),
               ],
@@ -649,129 +504,9 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       child: Center(
         child: Text(
-          'No books in your library yet. Tap + to import or browse recommendations.',
+          'No books in your library yet. Tap + in Library to import EPUBs.',
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 12, color: colors.textMuted),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSeeMoreCard(
-    BuildContext context,
-    FoliateThemeColors colors,
-    Color primaryAccent,
-  ) {
-    return Container(
-      width: 176,
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: () {
-            if (widget.onNavigateToExplore != null) {
-              widget.onNavigateToExplore!();
-            } else {
-              final niche = ReadingNiche.findByName(_selectedGenre);
-              final openLibraryQuery = niche != null
-                  ? 'subject:${niche.openLibrarySubject}'
-                  : (_selectedGenre != 'All')
-                      ? 'subject:${_selectedGenre.toLowerCase().replaceAll(' ', '_')}'
-                      : null;
-
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => CatalogBrowserScreen(
-                    title: niche != null ? '${niche.shortLabel} Books' : 'Open Libraries',
-                    openLibraryQuery: openLibraryQuery,
-                  ),
-                ),
-              );
-            }
-          },
-          borderRadius: BorderRadius.circular(16),
-          child: Container(
-            decoration: BoxDecoration(
-              color: colors.surfaceCard.withValues(alpha: 0.6),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: colors.border.withValues(alpha: 0.8),
-                width: 1.2,
-              ),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 16),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Container(
-                  width: 52,
-                  height: 52,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: primaryAccent.withValues(alpha: 0.12),
-                    border: Border.all(
-                      color: primaryAccent.withValues(alpha: 0.35),
-                      width: 1.2,
-                    ),
-                  ),
-                  child: Icon(
-                    Icons.explore_rounded,
-                    size: 26,
-                    color: primaryAccent,
-                  ),
-                ),
-                const SizedBox(height: 14),
-                const Text(
-                  'See More',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Explore more book catalogs and public domain recommendations.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 11,
-                    height: 1.3,
-                    color: colors.textMuted,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: primaryAccent.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          'Explore All',
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: primaryAccent,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        Icons.arrow_forward_rounded,
-                        size: 13,
-                        color: primaryAccent,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
         ),
       ),
     );
