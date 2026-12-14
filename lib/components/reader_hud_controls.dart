@@ -895,7 +895,9 @@ class _ReaderPageSliderBarState extends State<ReaderPageSliderBar> {
     final activeColor = widget.accentColor ?? AdwaitaColors.terracottaDark;
     final chapterMarkers = _getChapterMarkers();
     final pageText = _formatPageLabel(chapterMarkers);
-    final displayValue = (_currentScrubPct ?? widget.progressPercentage).clamp(0.0, 100.0);
+    final rawVal = _currentScrubPct ?? widget.progressPercentage;
+    final displayValue =
+        (rawVal.isNaN || rawVal.isInfinite) ? 0.0 : rawVal.clamp(0.0, 100.0);
 
     return Positioned(
       bottom: 16 + MediaQuery.of(context).padding.bottom,
@@ -1254,7 +1256,7 @@ class FloatingReaderMenu extends StatefulWidget {
     this.onProgressDisplayTypeChanged,
     this.progressDisplayLocation,
     this.onProgressDisplayLocationChanged,
-    this.showPageSlider = false,
+    this.showPageSlider = true,
     this.onShowPageSliderChanged,
     this.quickActionsBar,
     this.onQuickActionsBarChanged,

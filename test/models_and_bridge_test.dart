@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' show Color;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foliate/models/models.dart';
 import 'package:foliate/reader/reader.dart';
@@ -677,8 +678,9 @@ void main() {
     });
 
     test('Theme accents are correctly mapped across reader themes', () {
-      expect(AdwaitaColors.getThemeAccent('sepia', false), equals(AdwaitaColors.warmTerracotta));
-      expect(AdwaitaColors.getThemeAccent('solarized', false), equals(AdwaitaColors.warmTerracotta));
+      expect(AdwaitaColors.getThemeAccent('sepia', false), equals(const Color(0xFF9A4D16)));
+      expect(AdwaitaColors.getThemeAccent('solarized', false), equals(const Color(0xFF9A4D16)));
+      expect(AdwaitaColors.getThemeAccent('sepia', true), equals(const Color(0xFFE09145)));
       expect(AdwaitaColors.getThemeAccent('black', true), equals(AdwaitaColors.amberStreak));
       expect(AdwaitaColors.getThemeAccent('default', true), equals(AdwaitaColors.terracottaDark));
       expect(AdwaitaColors.getThemeAccent('default', false), equals(AdwaitaColors.terracottaLight));
@@ -699,6 +701,24 @@ void main() {
       // fromMap with custom margin preserves value
       final fromCustom = ReaderSettings.fromMap({'margin': 0.12});
       expect(fromCustom.margin, equals(0.12));
+    });
+
+    test('ReaderSettings defaults showPageSlider to true and migrates legacy false', () {
+      const sDefault = ReaderSettings();
+      expect(sDefault.showPageSlider, isTrue);
+
+      // Legacy saved JSON with showPageSlider: false and no explicit flag migrates to true
+      final fromLegacyFalse = ReaderSettings.fromMap({'showPageSlider': false});
+      expect(fromLegacyFalse.showPageSlider, isTrue);
+
+      // Explicitly toggled off by user stays false
+      final explicitOff = const ReaderSettings().copyWith(
+        showPageSlider: false,
+        showPageSliderExplicit: true,
+      );
+      final restored = ReaderSettings.fromJson(explicitOff.toJson());
+      expect(restored.showPageSlider, isFalse);
+      expect(restored.showPageSliderExplicit, isTrue);
     });
   });
 }

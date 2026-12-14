@@ -187,9 +187,10 @@ enum PageAnimationMode {
   String get label {
     switch (this) {
       case PageAnimationMode.slide:
+        return 'Slide';
       case PageAnimationMode.curl:
       case PageAnimationMode.curlShader:
-        return 'Slide';
+        return 'Curl';
       case PageAnimationMode.scroll:
         return 'Scroll';
       case PageAnimationMode.none:
@@ -230,6 +231,7 @@ class ReaderSettings {
   final ProgressDisplayLocation progressDisplayLocation;
   final bool quickActionsBar;
   final bool showPageSlider;
+  final bool showPageSliderExplicit;
   final double paddingTop;
   final double paddingBottom;
   final double? marginSide;
@@ -258,7 +260,8 @@ class ReaderSettings {
     this.progressDisplayType = ProgressDisplayType.pagesLeftInChapter,
     this.progressDisplayLocation = ProgressDisplayLocation.bottomCenter,
     this.quickActionsBar = false,
-    this.showPageSlider = false,
+    this.showPageSlider = true,
+    this.showPageSliderExplicit = false,
     this.paddingTop = 108.0,
     this.paddingBottom = 96.0,
     this.marginSide,
@@ -289,6 +292,7 @@ class ReaderSettings {
     ProgressDisplayLocation? progressDisplayLocation,
     bool? quickActionsBar,
     bool? showPageSlider,
+    bool? showPageSliderExplicit,
     double? paddingTop,
     double? paddingBottom,
     double? marginSide,
@@ -318,6 +322,7 @@ class ReaderSettings {
       progressDisplayLocation: progressDisplayLocation ?? this.progressDisplayLocation,
       quickActionsBar: quickActionsBar ?? this.quickActionsBar,
       showPageSlider: showPageSlider ?? this.showPageSlider,
+      showPageSliderExplicit: showPageSliderExplicit ?? this.showPageSliderExplicit,
       paddingTop: paddingTop ?? this.paddingTop,
       paddingBottom: paddingBottom ?? this.paddingBottom,
       marginSide: marginSide ?? this.marginSide,
@@ -350,6 +355,7 @@ class ReaderSettings {
       'progressDisplayLocation': progressDisplayLocation.id,
       'quickActionsBar': quickActionsBar,
       'showPageSlider': showPageSlider,
+      'showPageSliderExplicit': showPageSliderExplicit,
       'paddingTop': paddingTop,
       'paddingBottom': paddingBottom,
       'marginSide': marginSide,
@@ -385,7 +391,10 @@ class ReaderSettings {
       progressDisplayType: ProgressDisplayType.fromString(map['progressDisplayType'] as String?),
       progressDisplayLocation: ProgressDisplayLocation.fromString(map['progressDisplayLocation'] as String?),
       quickActionsBar: map['quickActionsBar'] as bool? ?? false,
-      showPageSlider: map['showPageSlider'] as bool? ?? false,
+      showPageSlider: (map['showPageSliderExplicit'] as bool? ?? false)
+          ? (map['showPageSlider'] as bool? ?? true)
+          : true,
+      showPageSliderExplicit: map['showPageSliderExplicit'] as bool? ?? false,
       paddingTop: (map['paddingTop'] as num?)?.toDouble() ?? 108.0,
       paddingBottom: (map['paddingBottom'] as num?)?.toDouble() ?? 96.0,
       marginSide: (map['marginSide'] as num?)?.toDouble(),
@@ -425,6 +434,7 @@ class ReaderSettings {
         other.progressDisplayLocation == progressDisplayLocation &&
         other.quickActionsBar == quickActionsBar &&
         other.showPageSlider == showPageSlider &&
+        other.showPageSliderExplicit == showPageSliderExplicit &&
         other.paddingTop == paddingTop &&
         other.paddingBottom == paddingBottom &&
         other.marginSide == marginSide &&
@@ -456,6 +466,7 @@ class ReaderSettings {
         progressDisplayLocation,
         quickActionsBar,
         showPageSlider,
+        showPageSliderExplicit,
         paddingTop,
         paddingBottom,
         marginSide,

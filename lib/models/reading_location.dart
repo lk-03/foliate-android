@@ -4,6 +4,9 @@ import 'dart:convert';
 /// corresponding to Foliate's reading location popover.
 class ReadingLocation {
   final String cfi;
+  final int? chapterIndex;
+  final int? charOffset;
+  final int? updatedAt;
   final double fraction; // 0.0 to 1.0
   final double percentage; // 0.0 to 100.0
   final int? currentLocation;
@@ -20,6 +23,9 @@ class ReadingLocation {
 
   const ReadingLocation({
     required this.cfi,
+    this.chapterIndex,
+    this.charOffset,
+    this.updatedAt,
     this.fraction = 0.0,
     this.percentage = 0.0,
     this.currentLocation,
@@ -59,6 +65,9 @@ class ReadingLocation {
 
   ReadingLocation copyWith({
     String? cfi,
+    int? chapterIndex,
+    int? charOffset,
+    int? updatedAt,
     double? fraction,
     double? percentage,
     int? currentLocation,
@@ -75,6 +84,9 @@ class ReadingLocation {
   }) {
     return ReadingLocation(
       cfi: cfi ?? this.cfi,
+      chapterIndex: chapterIndex ?? this.chapterIndex,
+      charOffset: charOffset ?? this.charOffset,
+      updatedAt: updatedAt ?? this.updatedAt,
       fraction: fraction ?? this.fraction,
       percentage: percentage ?? this.percentage,
       currentLocation: currentLocation ?? this.currentLocation,
@@ -94,6 +106,9 @@ class ReadingLocation {
   Map<String, dynamic> toMap() {
     return {
       'cfi': cfi,
+      'chapterIndex': chapterIndex,
+      'charOffset': charOffset,
+      'updatedAt': updatedAt,
       'fraction': fraction,
       'percentage': percentage,
       'currentLocation': currentLocation,
@@ -113,6 +128,9 @@ class ReadingLocation {
   factory ReadingLocation.fromMap(Map<String, dynamic> map) {
     return ReadingLocation(
       cfi: map['cfi'] as String? ?? '',
+      chapterIndex: (map['chapterIndex'] as num?)?.toInt(),
+      charOffset: (map['charOffset'] as num?)?.toInt(),
+      updatedAt: (map['updatedAt'] as num?)?.toInt(),
       fraction: (map['fraction'] as num?)?.toDouble() ?? 0.0,
       percentage: (map['percentage'] as num?)?.toDouble() ?? 0.0,
       currentLocation: (map['currentLocation'] as num?)?.toInt(),

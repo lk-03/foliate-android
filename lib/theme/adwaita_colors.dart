@@ -168,24 +168,26 @@ class AdwaitaColors {
   ];
 
   /// Returns the theme-specific accent color for the reader HUD and controls,
-  /// harmonized with the Warm Terracotta and Amber signature aesthetic.
+  /// tuned so inline links and accents maintain WCAG AA (>= 4.5:1) contrast on
+  /// every reading surface while preserving the warm editorial aesthetic.
   static Color getThemeAccent(String themeId, bool isDarkMode) {
     switch (themeId.toLowerCase()) {
       case 'sepia':
       case 'warm':
       case 'solarized':
-        return warmTerracotta;
+        return isDarkMode ? const Color(0xFFE09145) : const Color(0xFF9A4D16);
       case 'black':
       case 'contrast':
         return amberStreak;
       case 'gruvbox':
-        return const Color(0xFFD79921);
+        return isDarkMode ? const Color(0xFFE5A93B) : const Color(0xFF8F4B00);
       case 'night':
         return terracottaDark;
       case 'day':
       case 'light':
         return terracottaLight;
       case 'nord':
+        return isDarkMode ? const Color(0xFF88C0D0) : const Color(0xFF1F5A9E);
       case 'gray':
       case 'grey':
       case 'default':

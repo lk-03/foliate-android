@@ -147,14 +147,21 @@ class StorageService {
     String hash, {
     required double percentage,
     required String cfi,
+    int? chapterIndex,
+    int? charOffset,
+    int? updatedAt,
   }) async {
     final current = await getBooks();
     final index = current.indexWhere((b) => b.hash == hash);
     if (index >= 0) {
+      final now = updatedAt ?? DateTime.now().millisecondsSinceEpoch;
       final updated = current[index].copyWith(
         percentage: percentage,
         cfi: cfi,
-        lastReadAt: DateTime.now().millisecondsSinceEpoch,
+        chapterIndex: chapterIndex,
+        charOffset: charOffset,
+        lastReadAt: now,
+        updatedAt: now,
       );
       current[index] = updated;
       await saveBooks(current);

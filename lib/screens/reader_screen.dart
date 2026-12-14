@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -11,15 +10,26 @@ import '../reader/reader.dart';
 import '../services/services.dart';
 import '../theme/theme.dart';
 
-/// Full-screen immersive mobile reader interface
+/// Full-screen immersive reader interface decoupled from rendering internals via [ReaderEngine].
 class ReaderScreen extends StatefulWidget {
   final Book book;
   final String? initialCfi;
+
+  /// Optional custom [ReaderEngine] adapter (e.g., [FoliateWebViewReaderEngine]
+  /// or a test fake). Defaults to [NativeFlutterReaderEngine] for reflowable
+  /// EPUBs, with automatic hand-off to [FoliateWebViewReaderEngine] for
+  /// fixed-layout EPUBs or fallback use.
+  final ReaderEngine? engine;
+
+  /// Optional persistence repository for progress, highlights, bookmarks, and settings.
+  final BookProgressRepository? progressRepository;
 
   const ReaderScreen({
     super.key,
     required this.book,
     this.initialCfi,
+    this.engine,
+    this.progressRepository,
   });
 
   @override
@@ -27,7 +37,11 @@ class ReaderScreen extends StatefulWidget {
 }
 
 class _ReaderScreenState extends State<ReaderScreen> {
-  final ReaderBridge _bridge = ReaderBridge();
+  late ReaderEngine _engine;
+  late final BookProgressRepository _progressRepo;
+  int _engineGeneration = 0;
+  final List<StreamSubscription<dynamic>> _engineSubscriptions = [];
+
   bool _isReady = false;
   ReadingLocation? _currentLocation;
   List<TOCItem> _tableOfContents = const [];
@@ -38,19 +52,23 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Timer? _hideControlsTimer;
 
   // Selected Text Annotation State
+  ReaderTextSelection? _activeSelection;
   String? _selectedText;
   String? _selectedCfi;
 
-  // In-Book Search State (Phase 3)
-  final ValueNotifier<List<SearchSection>> _searchSectionsNotifier = ValueNotifier([]);
+  // In-Book Search State
+  final ValueNotifier<List<SearchSection>> _searchSectionsNotifier =
+      ValueNotifier([]);
   final ValueNotifier<bool> _isSearchingNotifier = ValueNotifier(false);
   final ValueNotifier<int> _totalMatchesNotifier = ValueNotifier(0);
   final List<SearchResultItem> _allSearchMatches = [];
+  StreamSubscription<SearchSection>? _searchSubscription;
   int _currentSearchMatchIndex = -1;
   String _currentSearchQuery = '';
   bool _matchCase = false;
   bool _isSearchActive = false;
-  // Bookmark & Orientation State (Reader HUD controls)
+
+  // Bookmark, Brightness & Progress Tracking State
   bool _isBookmarked = false;
   bool _isOrientationLocked = false;
   double _brightness = 1.0;
@@ -59,30 +77,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Timer? _readingHeartbeatTimer;
   bool _hasShownCompletionCeremony = false;
 
-  // TTS State (Phase 4)
+  // TTS State
   final TtsService _ttsService = TtsService();
   bool _isTtsActive = false;
 
-  // Desktop Side Panel & Shortcuts State (Phase 6)
+  // Desktop Side Panel State
   ReaderSidePanelType _activeSidePanel = ReaderSidePanelType.none;
   List<Bookmark> _bookmarks = const [];
   List<Annotation> _annotations = const [];
   bool _isHoveringBottom = false;
   bool _isScrubberPopoverOpen = false;
 
-  // Desktop Native Reader Fallback & Watchdog State
+  // Engine Watchdog & Error State
   Timer? _watchdogTimer;
   String? _engineError;
-  bool _isFallbackMode = false;
-  List<EpubChapter> _fallbackChapters = const [];
-  int _fallbackChapterIndex = 0;
-  final ScrollController _fallbackScrollController = ScrollController();
-  List<TwoPageSpread> _desktopSpreads = const [];
-  int _currentSpreadIndex = 0;
-  PageController? _desktopPageController;
-  List<MobilePage> _mobilePages = const [];
-  int _currentMobilePageIndex = 0;
-  PageController? _mobilePageController;
+  bool _isSwitchingToFallback = false;
 
   @override
   void initState() {
@@ -90,12 +99,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (kIsWeb || Platform.isLinux || Platform.isMacOS || Platform.isWindows) {
       _activeSidePanel = ReaderSidePanelType.toc;
     }
+    _progressRepo =
+        widget.progressRepository ?? SharedPreferencesBookProgressRepository();
+    _engine = widget.engine ?? NativeFlutterReaderEngine();
+    _bindEngine(_engine);
     _startWatchdogTimer();
-    _setupBridgeListeners();
     _setupTtsListeners();
     _resetInactivityTimer();
-    _loadInitialSettings();
     _startReadingTrackerTimer();
+    _openBookWithCurrentEngine();
   }
 
   void _startReadingTrackerTimer() {
@@ -139,16 +151,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
   }
 
-  Future<void> _loadInitialSettings() async {
-    final s = await StorageService.instance.getBookSettings(widget.book.hash);
-    if (mounted) {
-      setState(() => _settings = s);
-      if (s.stayAwake) {
-        ScreenAwakeService.instance.setKeepScreenOn(true);
-      }
-    }
-  }
-
   void _toggleStayAwake() {
     final nextState = !_settings.stayAwake;
     _applySettings(_settings.copyWith(stayAwake: nextState));
@@ -163,14 +165,26 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
+  Future<void> _disposeEngineSubscriptions() async {
+    for (final sub in _engineSubscriptions) {
+      await sub.cancel();
+    }
+    _engineSubscriptions.clear();
+  }
+
   @override
   void dispose() {
     _watchdogTimer?.cancel();
-    _fallbackScrollController.dispose();
-    _desktopPageController?.dispose();
-    _mobilePageController?.dispose();
+    _searchSubscription?.cancel();
     _ttsService.dispose();
-    _bridge.clearTtsHighlight();
+    _engine.clearTtsHighlight();
+    for (final sub in _engineSubscriptions) {
+      sub.cancel();
+    }
+    _engineSubscriptions.clear();
+    if (widget.engine == null) {
+      _engine.dispose();
+    }
     _readingHeartbeatTimer?.cancel();
     _flushReadingTime();
     _hideControlsTimer?.cancel();
@@ -186,7 +200,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _ttsService.onParagraphChanged = (index, text) {
       if (mounted) {
         setState(() {});
-        _bridge.highlightTtsParagraph(index);
+        _engine.highlightTtsParagraph(index);
       }
     };
 
@@ -194,30 +208,32 @@ class _ReaderScreenState extends State<ReaderScreen> {
       if (mounted) setState(() {});
     };
 
-    _ttsService.onChapterFinished = () {
-      if (mounted && _isTtsActive) {
-        _bridge.goNext().then((_) {
-          Future.delayed(const Duration(milliseconds: 600), () {
-            if (mounted && _isTtsActive) {
-              _bridge.getChapterText();
-            }
-          });
-        });
+    _ttsService.onChapterFinished = () async {
+      if (!mounted || !_isTtsActive) return;
+      await _engine.nextPage();
+      await Future.delayed(const Duration(milliseconds: 600));
+      if (!mounted || !_isTtsActive) return;
+      final paragraphs = await _engine.getChapterParagraphs();
+      if (mounted && _isTtsActive && paragraphs.isNotEmpty) {
+        _ttsService.startNarration(paragraphs: paragraphs);
       }
     };
   }
 
-  void _startTts() {
+  Future<void> _startTts() async {
     setState(() {
       _isTtsActive = true;
       _showControls = false;
     });
-    _bridge.getChapterText();
+    final paragraphs = await _engine.getChapterParagraphs();
+    if (mounted && _isTtsActive && paragraphs.isNotEmpty) {
+      _ttsService.startNarration(paragraphs: paragraphs);
+    }
   }
 
   void _stopTts() {
     _ttsService.stop();
-    _bridge.clearTtsHighlight();
+    _engine.clearTtsHighlight();
     if (mounted) {
       setState(() {
         _isTtsActive = false;
@@ -249,95 +265,127 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _watchdogTimer?.cancel();
     _watchdogTimer = Timer(const Duration(seconds: 7), () {
       if (mounted && !_isReady && _engineError == null) {
-        _onEngineFailed(
+        _handleEngineFailure(
           'Reader initialization timed out. The system WebView did not respond.',
         );
       }
     });
   }
 
-  Future<void> _onEngineFailed(String error) async {
+  void _bindEngine(ReaderEngine engine) {
+    _engineSubscriptions.addAll([
+      engine.stateStream.listen((engineState) {
+        if (!mounted || !identical(engine, _engine)) return;
+        if (engineState == ReaderEngineState.ready) {
+          _watchdogTimer?.cancel();
+          setState(() {
+            _isReady = true;
+            _engineError = null;
+          });
+        } else if (engineState == ReaderEngineState.error) {
+          _isSearchingNotifier.value = false;
+          _handleEngineFailure(
+            engine.errorMessage ?? 'Reader engine failed to initialize.',
+          );
+        }
+      }),
+      engine.locationStream.listen((location) {
+        if (!mounted || !identical(engine, _engine)) return;
+        setState(() {
+          _currentLocation = location;
+          if (location.excerpt != null && location.excerpt!.isNotEmpty) {
+            _currentPageExcerpt = location.excerpt;
+          }
+        });
+        _checkBookmarkStatus();
+        _progressRepo.saveProgress(
+          BookProgressRecord(
+            bookHash: widget.book.hash,
+            cfi: location.cfi,
+            chapterIndex: location.chapterIndex,
+            charOffset: location.charOffset,
+            percentage: location.percentage,
+            updatedAt: location.updatedAt ?? DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+        _checkAndShowCompletionCeremony(location.percentage);
+      }),
+      engine.tocStream.listen((toc) {
+        if (!mounted || !identical(engine, _engine)) return;
+        setState(() => _tableOfContents = toc);
+      }),
+      engine.selectionStream.listen((selection) {
+        if (!mounted || !identical(engine, _engine)) return;
+        if (selection == null || selection.text.isEmpty) {
+          if (_selectedText != null || _activeSelection != null) {
+            setState(() {
+              _activeSelection = null;
+              _selectedText = null;
+              _selectedCfi = null;
+            });
+          }
+        } else {
+          setState(() {
+            _activeSelection = selection;
+            _selectedText = selection.text;
+            _selectedCfi = selection.cfi;
+            _showControls = false;
+          });
+        }
+      }),
+      engine.annotationTapStream.listen((cfi) {
+        if (!mounted || !identical(engine, _engine)) return;
+        _showAnnotationEditSheet(cfi);
+      }),
+      engine.toggleControlsStream.listen((_) {
+        if (!mounted || !identical(engine, _engine)) return;
+        _toggleControls();
+      }),
+      engine.errorStream.listen((error) {
+        if (!mounted || !identical(engine, _engine)) return;
+        _isSearchingNotifier.value = false;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Reader error: $error')),
+        );
+      }),
+    ]);
+
+    if (engine.state == ReaderEngineState.ready) {
+      _watchdogTimer?.cancel();
+      _isReady = true;
+    }
+    if (engine.currentLocation != null) {
+      _currentLocation = engine.currentLocation;
+    }
+    if (engine.tableOfContents.isNotEmpty) {
+      _tableOfContents = engine.tableOfContents;
+    }
+  }
+
+  Future<void> _handleEngineFailure(String error) async {
     _watchdogTimer?.cancel();
     if (!mounted) return;
 
-    // Check if we can extract chapters from EPUB bytes for pure Dart reading
-    try {
-      final bytes = await StorageService.instance.getBookBytes(widget.book);
-      if (bytes != null && bytes.isNotEmpty) {
-        final content = EpubService.extractBookContent(bytes);
-        final chapters = content.chapters;
-        final toc = content.toc;
-        if (chapters.isNotEmpty && mounted) {
-          final spreads = DesktopSpreadPaginator.paginate(chapters: chapters);
-          final mobilePages = MobilePagePaginator.paginate(chapters: chapters);
-          int initialSpread = 0;
-          int initialMobilePage = 0;
-          final targetCfi = widget.initialCfi ?? widget.book.cfi;
-          if (targetCfi != null && targetCfi.isNotEmpty) {
-            initialSpread = DesktopSpreadPaginator.findSpreadIndexForHref(spreads, targetCfi);
-            initialMobilePage = MobilePagePaginator.findPageIndexForHref(mobilePages, targetCfi);
-          } else if (widget.book.percentage > 0) {
-            if (spreads.isNotEmpty) {
-              initialSpread = ((widget.book.percentage / 100.0) * (spreads.length - 1)).round().clamp(0, spreads.length - 1);
-            }
-            if (mobilePages.isNotEmpty) {
-              initialMobilePage = ((widget.book.percentage / 100.0) * (mobilePages.length - 1)).round().clamp(0, mobilePages.length - 1);
-            }
-          }
-          final spread = spreads.isNotEmpty ? spreads[initialSpread] : null;
-          final mobilePage = mobilePages.isNotEmpty ? mobilePages[initialMobilePage] : null;
+    // Hand off fixed-layout EPUBs or native failures to FoliateWebViewReaderEngine.
+    if (widget.engine == null &&
+        _engine is! FoliateWebViewReaderEngine &&
+        !_isSwitchingToFallback) {
+      _isSwitchingToFallback = true;
+      final prevEngine = _engine;
+      await _disposeEngineSubscriptions();
+      await prevEngine.dispose();
 
-          _desktopPageController?.dispose();
-          _desktopPageController = PageController(initialPage: initialSpread);
-          _mobilePageController?.dispose();
-          _mobilePageController = PageController(initialPage: initialMobilePage);
-
-          final isWide = MediaQuery.of(context).size.width >= 850;
-
-          setState(() {
-            _isFallbackMode = true;
-            _fallbackChapters = chapters;
-            _desktopSpreads = spreads;
-            _mobilePages = mobilePages;
-            _currentSpreadIndex = initialSpread;
-            _currentMobilePageIndex = initialMobilePage;
-            _fallbackChapterIndex = isWide ? (spread?.chapterIndex ?? 0) : (mobilePage?.chapterIndex ?? 0);
-            _isReady = true;
-            _engineError = null;
-            _tableOfContents = toc.isNotEmpty
-                ? toc
-                : chapters.map((c) => TOCItem(label: c.title, href: c.id)).toList();
-            if (isWide && spreads.isNotEmpty) {
-              final safeTotal = spreads.length > 1 ? spreads.length - 1 : 1;
-              _currentLocation = ReadingLocation(
-                currentLocation: spread?.leftLoc ?? 1,
-                totalLocations: spread?.totalLocs ?? (chapters.length * 100),
-                cfi: spread?.cfi ?? chapters.first.id,
-                fraction: spreads.isNotEmpty ? initialSpread / safeTotal : 0.0,
-                percentage: spreads.isNotEmpty ? (initialSpread / safeTotal) * 100.0 : widget.book.percentage,
-                currentSection: (spread?.chapterIndex ?? 0) + 1,
-                totalSections: chapters.length,
-                sectionTitle: spread?.chapterTitle ?? chapters.first.title,
-              );
-            } else if (mobilePages.isNotEmpty) {
-              final safeTotal = mobilePages.length > 1 ? mobilePages.length - 1 : 1;
-              _currentLocation = ReadingLocation(
-                currentLocation: mobilePage?.loc ?? 1,
-                totalLocations: mobilePage?.totalLocs ?? (chapters.length * 100),
-                cfi: mobilePage?.cfi ?? chapters.first.id,
-                fraction: initialMobilePage / safeTotal,
-                percentage: (initialMobilePage / safeTotal) * 100.0,
-                currentSection: (mobilePage?.chapterIndex ?? 0) + 1,
-                totalSections: chapters.length,
-                sectionTitle: mobilePage?.chapterTitle ?? chapters.first.title,
-              );
-            }
-          });
-          return;
-        }
-      }
-    } catch (e, st) {
-      debugPrint('Pure Dart reader fallback failed: $e\n$st');
+      if (!mounted) return;
+      final fallback = FoliateWebViewReaderEngine();
+      setState(() {
+        _engine = fallback;
+        _isReady = false;
+        _engineError = null;
+      });
+      _bindEngine(fallback);
+      await _openBookWithCurrentEngine();
+      _isSwitchingToFallback = false;
+      return;
     }
 
     if (mounted) {
@@ -347,456 +395,68 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
   }
 
-  void _onSpreadChanged(int index) {
-    if (index < 0 || index >= _desktopSpreads.length) return;
-    final spread = _desktopSpreads[index];
-    final total = _desktopSpreads.length > 1 ? _desktopSpreads.length - 1 : 1;
-    final pct = (index / total) * 100.0;
-    if (_mobilePages.isNotEmpty) {
-      _currentMobilePageIndex = MobilePagePaginator.findPageIndexForLoc(_mobilePages, spread.leftLoc);
-    }
-    setState(() {
-      _currentSpreadIndex = index;
-      _fallbackChapterIndex = spread.chapterIndex;
-      _currentLocation = ReadingLocation(
-        currentLocation: spread.leftLoc,
-        totalLocations: spread.totalLocs,
-        fraction: index / total,
-        percentage: pct,
-        currentSection: spread.chapterIndex + 1,
-        totalSections: _fallbackChapters.length,
-        sectionTitle: spread.chapterTitle,
-        cfi: spread.cfi,
-      );
-    });
-    StorageService.instance.updateBookProgress(
-      widget.book.hash,
-      percentage: pct,
-      cfi: spread.cfi,
-    );
-  }
+  Future<void> _openBookWithCurrentEngine() async {
+    final generation = ++_engineGeneration;
 
-  void _desktopPrevSpread() {
-    if (_desktopPageController != null && _currentSpreadIndex > 0) {
-      _desktopPageController!.previousPage(
-        duration: const Duration(milliseconds: 250),
-        curve: Curves.easeOut,
-      );
-    }
-  }
+    final results = await Future.wait<dynamic>([
+      _progressRepo.getBookSettings(widget.book.hash),
+      StorageService.instance.getBookBytes(widget.book),
+      _progressRepo.getAnnotations(widget.book.hash),
+      _progressRepo.getBookmarks(widget.book.hash),
+      _progressRepo.getProgress(widget.book.hash),
+    ]);
+    if (!mounted || generation != _engineGeneration) return;
 
-  void _desktopNextSpread() {
-    if (_desktopPageController != null && _currentSpreadIndex < _desktopSpreads.length - 1) {
-      _desktopPageController!.nextPage(
-        duration: const Duration(milliseconds: 250),
-        curve: Curves.easeOut,
-      );
-    }
-  }
+    final savedSettings = results[0] as ReaderSettings;
+    final bytes = results[1] as Uint8List?;
+    final annotations = results[2] as List<Annotation>;
+    final bookmarks = results[3] as List<Bookmark>;
+    final savedProgress = results[4] as BookProgressRecord?;
 
-  void _onMobilePageChanged(int index) {
-    if (index < 0 || index >= _mobilePages.length) return;
-    final page = _mobilePages[index];
-    final safeTotal = _mobilePages.length > 1 ? _mobilePages.length - 1 : 1;
-    final pct = (index / safeTotal) * 100.0;
-    if (_desktopSpreads.isNotEmpty) {
-      _currentSpreadIndex = DesktopSpreadPaginator.findSpreadIndexForLoc(_desktopSpreads, page.loc);
+    final effective = _computeEffectiveSettings(savedSettings);
+    if (savedSettings.stayAwake) {
+      ScreenAwakeService.instance.setKeepScreenOn(true);
     }
-    setState(() {
-      _currentMobilePageIndex = index;
-      _fallbackChapterIndex = page.chapterIndex;
-      _currentLocation = ReadingLocation(
-        currentLocation: page.loc,
-        totalLocations: page.totalLocs,
-        fraction: index / safeTotal,
-        percentage: pct,
-        currentSection: page.chapterIndex + 1,
-        totalSections: _fallbackChapters.length,
-        sectionTitle: page.chapterTitle,
-        cfi: page.cfi,
-      );
-    });
-    StorageService.instance.updateBookProgress(
-      widget.book.hash,
-      percentage: pct,
-      cfi: page.cfi,
-    );
-    _checkBookmarkStatus();
-  }
 
-  void _mobilePrevPage() {
-    if (_mobilePageController == null || !_mobilePageController!.hasClients) return;
-    final currentPage = _mobilePageController!.page?.round() ?? _currentMobilePageIndex;
-    if (currentPage > 0) {
-      _mobilePageController!.animateToPage(
-        currentPage - 1,
-        duration: const Duration(milliseconds: 280),
-        curve: Curves.easeOutCubic,
-      );
-    }
-  }
-
-  void _mobileNextPage() {
-    if (_mobilePageController == null || !_mobilePageController!.hasClients) return;
-    final currentPage = _mobilePageController!.page?.round() ?? _currentMobilePageIndex;
-    if (currentPage < _mobilePages.length - 1) {
-      _mobilePageController!.animateToPage(
-        currentPage + 1,
-        duration: const Duration(milliseconds: 280),
-        curve: Curves.easeOutCubic,
-      );
-    }
-  }
-
-  void _onDesktopScrubberSliderChanged(double percentage) {
-    if (_desktopSpreads.isNotEmpty) {
-      final spreadIdx = ((percentage / 100.0) * (_desktopSpreads.length - 1))
-          .round()
-          .clamp(0, _desktopSpreads.length - 1);
-      _desktopPageController?.jumpToPage(spreadIdx);
-      _onSpreadChanged(spreadIdx);
-    } else {
-      _fallbackScrubToPercentage(percentage);
-    }
-  }
-
-  void _onDesktopLocationSubmitted(int loc) {
-    final isWide = MediaQuery.of(context).size.width >= 850;
-    if (isWide && _desktopSpreads.isNotEmpty) {
-      final spreadIdx = DesktopSpreadPaginator.findSpreadIndexForLoc(_desktopSpreads, loc);
-      _desktopPageController?.jumpToPage(spreadIdx);
-      _onSpreadChanged(spreadIdx);
-    } else if (_mobilePages.isNotEmpty) {
-      final pageIdx = MobilePagePaginator.findPageIndexForLoc(_mobilePages, loc);
-      _mobilePageController?.jumpToPage(pageIdx);
-      _onMobilePageChanged(pageIdx);
-    }
-  }
-
-  void _goToFallbackChapter(int index) {
-    if (index < 0 || index >= _fallbackChapters.length) return;
-    if (_desktopSpreads.isNotEmpty) {
-      final spreadIdx = DesktopSpreadPaginator.findSpreadIndexForChapter(_desktopSpreads, index);
-      _desktopPageController?.jumpToPage(spreadIdx);
-      _onSpreadChanged(spreadIdx);
-      return;
-    }
-    setState(() {
-      _fallbackChapterIndex = index;
-      final ch = _fallbackChapters[index];
-      final pct = ((index + 1) / _fallbackChapters.length) * 100.0;
-      _currentLocation = ReadingLocation(
-        cfi: ch.id,
-        fraction: (index + 1) / _fallbackChapters.length,
-        percentage: pct,
-        currentSection: index + 1,
-        totalSections: _fallbackChapters.length,
-        sectionTitle: ch.title,
-      );
-    });
-    if (_fallbackScrollController.hasClients) {
-      _fallbackScrollController.jumpTo(0.0);
-    }
-    StorageService.instance.updateBookProgress(
-      widget.book.hash,
-      percentage: ((index + 1) / _fallbackChapters.length) * 100.0,
-      cfi: _fallbackChapters[index].id,
-    );
-  }
-
-  void _fallbackPrevChapter() {
-    final isWide = MediaQuery.of(context).size.width >= 850;
-    if (isWide && _desktopSpreads.isNotEmpty) {
-      _desktopPrevSpread();
-    } else if (_mobilePages.isNotEmpty) {
-      _mobilePrevPage();
-    } else if (_fallbackChapterIndex > 0) {
-      _goToFallbackChapter(_fallbackChapterIndex - 1);
-    }
-  }
-
-  void _fallbackNextChapter() {
-    final isWide = MediaQuery.of(context).size.width >= 850;
-    if (isWide && _desktopSpreads.isNotEmpty) {
-      _desktopNextSpread();
-    } else if (_mobilePages.isNotEmpty) {
-      _mobileNextPage();
-    } else if (_fallbackChapterIndex < _fallbackChapters.length - 1) {
-      _goToFallbackChapter(_fallbackChapterIndex + 1);
-    }
-  }
-
-  void _fallbackScrubToPercentage(double percentage) {
-    final isWide = MediaQuery.of(context).size.width >= 850;
-    if (isWide && _desktopSpreads.isNotEmpty) {
-      _onDesktopScrubberSliderChanged(percentage);
-      return;
-    }
-    if (_mobilePages.isNotEmpty) {
-      final pageIdx = ((percentage / 100.0) * (_mobilePages.length - 1))
-          .round()
-          .clamp(0, _mobilePages.length - 1);
-      _mobilePageController?.jumpToPage(pageIdx);
-      _onMobilePageChanged(pageIdx);
-      return;
-    }
-    if (_fallbackChapters.isEmpty) return;
-    final targetIdx = ((percentage / 100.0) * (_fallbackChapters.length - 1))
-        .round()
-        .clamp(0, _fallbackChapters.length - 1);
-    if (targetIdx != _fallbackChapterIndex) {
-      _goToFallbackChapter(targetIdx);
-    }
-  }
-
-  void _navigateToHref(String href) {
-    if (_isFallbackMode) {
-      final isWide = MediaQuery.of(context).size.width >= 850;
-      if (isWide && _desktopSpreads.isNotEmpty) {
-        final spreadIdx = DesktopSpreadPaginator.findSpreadIndexForHref(_desktopSpreads, href);
-        _desktopPageController?.jumpToPage(spreadIdx);
-        _onSpreadChanged(spreadIdx);
-        return;
-      }
-      if (_mobilePages.isNotEmpty) {
-        final pageIdx = MobilePagePaginator.findPageIndexForHref(_mobilePages, href);
-        _mobilePageController?.jumpToPage(pageIdx);
-        _onMobilePageChanged(pageIdx);
-        return;
-      }
-      final index = _fallbackChapters.indexWhere(
-        (c) =>
-            c.id == href ||
-            c.href == href ||
-            href.contains(c.href) ||
-            href.contains(c.id),
-      );
-      if (index >= 0) {
-        _goToFallbackChapter(index);
-      }
-      return;
-    }
-    _bridge.goToHref(href);
-  }
-
-  void _goNext() {
-    if (_isFallbackMode) {
-      final isWide = MediaQuery.of(context).size.width >= 850;
-      if (isWide && _desktopSpreads.isNotEmpty) {
-        _desktopNextSpread();
-      } else if (_mobilePages.isNotEmpty) {
-        _mobileNextPage();
-      } else {
-        _fallbackNextChapter();
-      }
-    } else {
-      _bridge.goNext();
-    }
-  }
-
-  void _goPrev() {
-    if (_isFallbackMode) {
-      final isWide = MediaQuery.of(context).size.width >= 850;
-      if (isWide && _desktopSpreads.isNotEmpty) {
-        _desktopPrevSpread();
-      } else if (_mobilePages.isNotEmpty) {
-        _mobilePrevPage();
-      } else {
-        _fallbackPrevChapter();
-      }
-    } else {
-      _bridge.goPrev();
-    }
-  }
-
-  void _navigateSection(int delta) {
-    if (_isFallbackMode) {
-      final isWide = MediaQuery.of(context).size.width >= 850;
-      final nextIdx = (_fallbackChapterIndex + delta).clamp(0, _fallbackChapters.length - 1);
-      if (isWide && _desktopSpreads.isNotEmpty) {
-        final spreadIdx = DesktopSpreadPaginator.findSpreadIndexForChapter(_desktopSpreads, nextIdx);
-        _desktopPageController?.jumpToPage(spreadIdx);
-        _onSpreadChanged(spreadIdx);
-      } else if (_mobilePages.isNotEmpty) {
-        final pageIdx = MobilePagePaginator.findPageIndexForChapter(_mobilePages, nextIdx);
-        _mobilePageController?.jumpToPage(pageIdx);
-        _onMobilePageChanged(pageIdx);
-      } else if (nextIdx != _fallbackChapterIndex) {
-        _goToFallbackChapter(nextIdx);
-      }
-    } else if (_tableOfContents.isNotEmpty) {
-      final currentSec = _currentLocation?.currentSection ?? 0;
-      final nextSec = (currentSec + delta).clamp(0, _tableOfContents.length - 1);
-      if (nextSec != currentSec) {
-        final href = _tableOfContents[nextSec].href;
-        if (href != null && href.isNotEmpty) {
-          _navigateToHref(href);
-        }
-      }
-    }
-  }
-
-  void _navigateToFirstSection() {
-    if (_isFallbackMode) {
-      final isWide = MediaQuery.of(context).size.width >= 850;
-      if (isWide && _desktopSpreads.isNotEmpty) {
-        _desktopPageController?.jumpToPage(0);
-        _onSpreadChanged(0);
-      } else if (_mobilePages.isNotEmpty) {
-        _mobilePageController?.jumpToPage(0);
-        _onMobilePageChanged(0);
-      } else if (_fallbackChapters.isNotEmpty) {
-        _goToFallbackChapter(0);
-      }
-    } else if (_tableOfContents.isNotEmpty) {
-      final href = _tableOfContents.first.href;
-      if (href != null && href.isNotEmpty) {
-        _navigateToHref(href);
-      }
-    }
-  }
-
-  void _navigateToLastSection() {
-    if (_isFallbackMode) {
-      final isWide = MediaQuery.of(context).size.width >= 850;
-      if (isWide && _desktopSpreads.isNotEmpty) {
-        final lastChapter = _fallbackChapters.length - 1;
-        final spreadIdx = DesktopSpreadPaginator.findSpreadIndexForChapter(_desktopSpreads, lastChapter);
-        _desktopPageController?.jumpToPage(spreadIdx);
-        _onSpreadChanged(spreadIdx);
-      } else if (_mobilePages.isNotEmpty) {
-        final lastPage = _mobilePages.length - 1;
-        _mobilePageController?.jumpToPage(lastPage);
-        _onMobilePageChanged(lastPage);
-      } else if (_fallbackChapters.isNotEmpty) {
-        _goToFallbackChapter(_fallbackChapters.length - 1);
-      }
-    } else if (_tableOfContents.isNotEmpty) {
-      final href = _tableOfContents.last.href;
-      if (href != null && href.isNotEmpty) {
-        _navigateToHref(href);
-      }
-    }
-  }
-
-
-  void _toggleTts() {
-    if (_isTtsActive) {
-      _stopTts();
-    } else {
-      _startTts();
-    }
-  }
-
-  void _setupBridgeListeners() {
-    _bridge.onReady = () {
+    if (bytes == null || bytes.isEmpty) {
       _watchdogTimer?.cancel();
-      if (mounted) {
-        setState(() {
-          _isReady = true;
-          _engineError = null;
-        });
-        _loadBook();
-      }
-    };
-
-    _bridge.onRelocate = (location) {
-      if (mounted) {
-        setState(() {
-          _currentLocation = location;
-          if (location.excerpt != null && location.excerpt!.isNotEmpty) {
-            _currentPageExcerpt = location.excerpt;
-          }
-        });
-        _checkBookmarkStatus();
-        // Persist reading progress to local storage
-        StorageService.instance.updateBookProgress(
-          widget.book.hash,
-          percentage: location.percentage,
-          cfi: location.cfi,
-        );
-        _checkAndShowCompletionCeremony(location.percentage);
-      }
-    };
-
-    _bridge.onProgressUpdate = (percentage, location) {
-      if (mounted) {
-        setState(() => _currentLocation = location);
-        _checkBookmarkStatus();
-      }
-    };
-
-    _bridge.onTOCReady = (toc) {
-      if (mounted) {
-        setState(() => _tableOfContents = toc);
-      }
-    };
-
-    _bridge.onSearchResult = (section) {
-      if (mounted) {
-        final currentSections = List<SearchSection>.from(_searchSectionsNotifier.value);
-        currentSections.add(section);
-        _searchSectionsNotifier.value = currentSections;
-
-        _allSearchMatches.addAll(section.subitems);
-        _totalMatchesNotifier.value = _allSearchMatches.length;
-      }
-    };
-
-    _bridge.onSearchDone = () {
-      if (mounted) {
-        _isSearchingNotifier.value = false;
-      }
-    };
-
-    _bridge.onTextSelected = (text, cfi) {
-      if (mounted && text.isNotEmpty) {
-        setState(() {
-          _selectedText = text;
-          _selectedCfi = cfi;
-          _showControls = false;
-        });
-      }
-    };
-
-    _bridge.onSelectionCleared = () {
-      if (mounted && _selectedText != null) {
-        setState(() {
-          _selectedText = null;
-          _selectedCfi = null;
-        });
-      }
-    };
-
-    _bridge.onAnnotationClicked = (cfi) {
-      if (mounted) {
-        _showAnnotationEditSheet(cfi);
-      }
-    };
-
-    _bridge.onTTSText = (paragraphs) {
-      if (mounted && _isTtsActive) {
-        _ttsService.startNarration(paragraphs: paragraphs);
-      }
-    };
-
-    _bridge.onToggleControls = () {
-      if (mounted) _toggleControls();
-    };
-
-    _bridge.onError = (error) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        _isSearchingNotifier.value = false;
-        if (!_isReady) {
-          _onEngineFailed(error);
-        } else {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Reader error: $error')),
-          );
-        }
+      setState(() {
+        _settings = savedSettings;
+        _annotations = annotations;
+        _bookmarks = bookmarks;
+        _engineError =
+            'Book file could not be found at path: ${widget.book.filePath ?? 'internal storage'}';
       });
-    };
+      return;
+    }
+
+    setState(() {
+      _settings = savedSettings;
+      _annotations = annotations;
+      _bookmarks = bookmarks;
+    });
+
+    final targetCfi = widget.initialCfi ?? savedProgress?.cfi ?? widget.book.cfi;
+    await _engine.openBook(
+      ReaderBookSource(book: widget.book, bytes: bytes),
+      initialCfi: targetCfi,
+      initialSettings: effective,
+      initialAnnotations: annotations,
+    );
+
+    if (!mounted || generation != _engineGeneration) return;
+    if (_engine.state == ReaderEngineState.ready && !_isReady) {
+      _watchdogTimer?.cancel();
+      setState(() {
+        _isReady = true;
+        _engineError = null;
+      });
+    } else if (_engine.state == ReaderEngineState.error) {
+      await _handleEngineFailure(
+        _engine.errorMessage ?? 'Unable to open book.',
+      );
+    }
+    await _checkBookmarkStatus();
   }
 
   ReaderSettings _computeEffectiveSettings(ReaderSettings base) {
@@ -811,7 +471,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final effectiveSide = (screenWidth * base.margin).clamp(28.0, 72.0);
 
     final isWide = screenWidth >= 850;
-    final shouldTwoPage = base.twoPagesLandscape || (isWide && screenWidth > mediaQuery.size.height);
+    final shouldTwoPage =
+        base.twoPagesLandscape || (isWide && screenWidth > mediaQuery.size.height);
 
     return base.copyWith(
       paddingTop: effectiveTop,
@@ -828,8 +489,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       ScreenAwakeService.instance.setKeepScreenOn(newSettings.stayAwake);
     }
     final effective = _computeEffectiveSettings(newSettings);
-    _bridge.applyReaderSettings(effective);
-    StorageService.instance.saveBookSettings(widget.book.hash, newSettings);
+    _engine.applySettings(effective);
+    _progressRepo.saveBookSettings(widget.book.hash, newSettings);
   }
 
   @override
@@ -837,21 +498,51 @@ class _ReaderScreenState extends State<ReaderScreen> {
     super.didChangeDependencies();
     if (_isReady) {
       final effective = _computeEffectiveSettings(_settings);
-      _bridge.applyReaderSettings(effective);
+      _engine.applySettings(effective);
     }
   }
 
   Future<void> _reloadAnnotations() async {
-    final loaded = await StorageService.instance.getAnnotations(widget.book.hash);
+    final loaded =
+        await _progressRepo.getAnnotations(widget.book.hash);
     if (mounted) {
       setState(() => _annotations = loaded);
     }
   }
 
   Future<void> _reloadBookmarks() async {
-    final loaded = await StorageService.instance.getBookmarks(widget.book.hash);
+    final loaded =
+        await _progressRepo.getBookmarks(widget.book.hash);
     if (mounted) {
       setState(() => _bookmarks = loaded);
+    }
+  }
+
+  void _navigateSection(int delta) {
+    if (_tableOfContents.isEmpty) return;
+    final currentSec = (_currentLocation?.currentSection ?? 1) - 1;
+    final nextSec = (currentSec + delta).clamp(0, _tableOfContents.length - 1);
+    if (nextSec != currentSec) {
+      final href = _tableOfContents[nextSec].href;
+      if (href != null && href.isNotEmpty) {
+        _engine.goToTarget(href);
+      }
+    }
+  }
+
+  void _navigateToFirstSection() {
+    if (_tableOfContents.isEmpty) return;
+    final href = _tableOfContents.first.href;
+    if (href != null && href.isNotEmpty) {
+      _engine.goToTarget(href);
+    }
+  }
+
+  void _navigateToLastSection() {
+    if (_tableOfContents.isEmpty) return;
+    final href = _tableOfContents.last.href;
+    if (href != null && href.isNotEmpty) {
+      _engine.goToTarget(href);
     }
   }
 
@@ -891,45 +582,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
   }
 
-  Future<void> _loadBook() async {
-    final savedSettings =
-        await StorageService.instance.getBookSettings(widget.book.hash);
-    if (mounted) {
-      setState(() => _settings = savedSettings);
-      final effective = _computeEffectiveSettings(savedSettings);
-      await _bridge.applyReaderSettings(effective);
-    }
-    final bytes = await StorageService.instance.getBookBytes(widget.book);
-    if (bytes == null || bytes.isEmpty) {
-      if (mounted) {
-        setState(() {
-          _engineError = 'Book file could not be found at path: ${widget.book.filePath ?? 'internal storage'}';
-        });
-      }
-      return;
-    }
-    final targetCfi = widget.initialCfi ?? widget.book.cfi;
-    final base64String = base64Encode(bytes);
-    await _bridge.openBook(base64String, initialCfi: targetCfi);
-    final annotations =
-        await StorageService.instance.getAnnotations(widget.book.hash);
-    final bookmarks =
-        await StorageService.instance.getBookmarks(widget.book.hash);
-    if (mounted) {
-      setState(() {
-        _annotations = annotations;
-        _bookmarks = bookmarks;
-      });
-    }
-    if (annotations.isNotEmpty) {
-      await _bridge.loadAnnotations(annotations);
-    }
-    await _checkBookmarkStatus();
-  }
-
   Future<void> _checkBookmarkStatus() async {
     if (_currentLocation?.cfi == null) return;
-    final bookmarked = await StorageService.instance.isBookmarked(
+    final bookmarked = await _progressRepo.isBookmarked(
       widget.book.hash,
       _currentLocation!.cfi,
     );
@@ -942,25 +597,29 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (_currentLocation?.cfi == null) return;
     final cfi = _currentLocation!.cfi;
     final isCurrently =
-        await StorageService.instance.isBookmarked(widget.book.hash, cfi);
+        await _progressRepo.isBookmarked(widget.book.hash, cfi);
 
     if (isCurrently) {
-      await StorageService.instance.deleteBookmark(widget.book.hash, cfi);
+      await _progressRepo.deleteBookmark(widget.book.hash, cfi);
       if (mounted) {
         setState(() => _isBookmarked = false);
         _reloadBookmarks();
       }
     } else {
+      final now = DateTime.now().millisecondsSinceEpoch;
       final bookmark = Bookmark(
         id: const Uuid().v4(),
         bookHash: widget.book.hash,
         cfi: cfi,
+        chapterIndex: _currentLocation?.chapterIndex,
+        charOffset: _currentLocation?.charOffset,
         chapterTitle: _getCurrentChapterTitle(),
         percentage: _currentLocation?.percentage ?? widget.book.percentage,
         pageNumber: _currentLocation?.currentLocation,
-        createdAt: DateTime.now().millisecondsSinceEpoch,
+        createdAt: now,
+        updatedAt: now,
       );
-      await StorageService.instance.saveBookmark(bookmark);
+      await _progressRepo.saveBookmark(bookmark);
       if (mounted) {
         setState(() => _isBookmarked = true);
         _reloadBookmarks();
@@ -978,7 +637,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   String _formatHeaderTitle() {
-    // 1. Try chapter or section title first
     final ch = _getCurrentChapterTitle() ?? _currentLocation?.sectionTitle;
     if (ch != null && ch.trim().isNotEmpty) {
       final clean = ch.trim();
@@ -1005,7 +663,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
       return words.take(2).join(' ');
     }
 
-    // 2. Fallback to book title: strip subtitles and shorten to main part
     final rawTitle = widget.book.title.trim();
     final stripped = rawTitle.split(RegExp(r'[:\-—|(\[]')).first.trim();
     if (stripped.isNotEmpty && stripped.length <= 22) {
@@ -1014,7 +671,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (_currentLocation?.currentSection != null) {
       return 'Chapter ${_currentLocation!.currentSection! + 1}';
     }
-    final words = (stripped.isNotEmpty ? stripped : rawTitle).split(RegExp(r'\s+'));
+    final words =
+        (stripped.isNotEmpty ? stripped : rawTitle).split(RegExp(r'\s+'));
     return words.take(2).join(' ');
   }
 
@@ -1027,10 +685,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
   }
 
+  void _toggleTts() {
+    if (_isTtsActive) {
+      _stopTts();
+    } else {
+      _startTts();
+    }
+  }
+
   Future<void> _showAnnotationEditSheet(String cfi) async {
     _hideControlsTimer?.cancel();
     final annotations =
-        await StorageService.instance.getAnnotations(widget.book.hash);
+        await _progressRepo.getAnnotations(widget.book.hash);
     final index = annotations.indexWhere((a) => a.cfi == cfi);
     final annotation = index != -1
         ? annotations[index]
@@ -1038,6 +704,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
             id: const Uuid().v4(),
             bookHash: widget.book.hash,
             cfi: cfi,
+            chapterIndex: _currentLocation?.chapterIndex,
+            charOffset: _currentLocation?.charOffset,
             text: '',
             createdAt: DateTime.now().millisecondsSinceEpoch,
           );
@@ -1054,14 +722,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
         author: widget.book.author,
         coverUri: widget.book.coverUri,
         onUpdate: (updated) async {
-          await StorageService.instance.saveAnnotation(updated);
-          await _bridge.addAnnotation(updated.cfi, updated.color, note: updated.note);
+          await _progressRepo.saveAnnotation(updated);
+          await _engine.addAnnotation(updated);
           _reloadAnnotations();
         },
         onDelete: () async {
-          await StorageService.instance
-              .deleteAnnotation(widget.book.hash, cfi);
-          await _bridge.deleteAnnotation(cfi);
+          await _progressRepo.deleteAnnotation(widget.book.hash, cfi);
+          await _engine.deleteAnnotation(cfi);
           _reloadAnnotations();
         },
       ),
@@ -1080,9 +747,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _settings.theme.id,
           _settings.isDarkMode,
         ),
-        onSettingsChanged: (newSettings) {
-          _applySettings(newSettings);
-        },
+        onSettingsChanged: _applySettings,
       ),
     ).then((_) => _resetInactivityTimer());
   }
@@ -1090,7 +755,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Future<void> _showThemeCustomizeSheet() async {
     _hideControlsTimer?.cancel();
     if (_currentPageExcerpt == null || _currentPageExcerpt!.isEmpty) {
-      final liveText = await _bridge.getCurrentPageText();
+      final liveText = await _engine.getCurrentPageText();
       if (liveText != null && liveText.isNotEmpty) {
         _currentPageExcerpt = liveText;
       }
@@ -1111,9 +776,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _settings.theme.id,
           _settings.isDarkMode,
         ),
-        onSettingsChanged: (newSettings) {
-          _applySettings(newSettings);
-        },
+        onSettingsChanged: _applySettings,
       ),
     ).then((_) => _resetInactivityTimer());
   }
@@ -1121,7 +784,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Future<void> _showTOCSheet() async {
     _hideControlsTimer?.cancel();
     final bookmarks =
-        await StorageService.instance.getBookmarks(widget.book.hash);
+        await _progressRepo.getBookmarks(widget.book.hash);
     if (!mounted) return;
 
     final themeAccent = AdwaitaColors.getThemeAccent(
@@ -1143,9 +806,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
         onPageNumberSourceChanged: (source) {
           _applySettings(_settings.copyWith(pageNumberSource: source));
         },
-        onChapterSelected: (href) => _navigateToHref(href),
+        onChapterSelected: (href) => _engine.goToTarget(href),
         onDeleteBookmark: (b) async {
-          await StorageService.instance.deleteBookmark(widget.book.hash, b.cfi);
+          await _progressRepo.deleteBookmark(widget.book.hash, b.cfi);
           _checkBookmarkStatus();
         },
       ),
@@ -1186,25 +849,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 setSheetState(() {});
                 _toggleStayAwake();
               },
-              progressPercentage: (_currentLocation?.percentage ?? widget.book.percentage),
+              progressPercentage:
+                  (_currentLocation?.percentage ?? widget.book.percentage),
               progressLabel: _currentLocation != null
                   ? (_currentLocation!.totalLocations != null &&
                           _currentLocation!.totalLocations! > 0
                       ? 'Page ${_currentLocation!.currentLocation ?? 1} of ${_currentLocation!.totalLocations}  •  ${_currentLocation!.percentage.round()}%'
                       : '${_currentLocation!.percentage.round()}%')
                   : '${widget.book.percentage.round()}%',
-              onScrubPercentage: (val) {
-                _bridge.goToPercentage(val);
-              },
-              onPrevPage: () {
-                _bridge.goPrev();
-              },
-              onNextPage: () {
-                _bridge.goNext();
-              },
-              onClose: () {
-                Navigator.of(ctx).pop();
-              },
+              onScrubPercentage: (val) => _engine.goToPercentage(val),
+              onPrevPage: () => _engine.previousPage(),
+              onNextPage: () => _engine.nextPage(),
+              onClose: () => Navigator.of(ctx).pop(),
               onOpenTOC: () {
                 Navigator.of(ctx).pop();
                 _openTOC();
@@ -1237,14 +893,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
               progressDisplayType: _settings.progressDisplayType,
               onProgressDisplayTypeChanged: (type) {
                 setSheetState(() {});
-                setState(() => _settings = _settings.copyWith(progressDisplayType: type));
-                StorageService.instance.saveBookSettings(widget.book.hash, _settings);
+                setState(() =>
+                    _settings = _settings.copyWith(progressDisplayType: type));
+                _progressRepo
+                    .saveBookSettings(widget.book.hash, _settings);
               },
               progressDisplayLocation: _settings.progressDisplayLocation,
               onProgressDisplayLocationChanged: (loc) {
                 setSheetState(() {});
-                setState(() => _settings = _settings.copyWith(progressDisplayLocation: loc));
-                StorageService.instance.saveBookSettings(widget.book.hash, _settings);
+                setState(() => _settings =
+                    _settings.copyWith(progressDisplayLocation: loc));
+                _progressRepo
+                    .saveBookSettings(widget.book.hash, _settings);
               },
               currentTheme: _settings.theme,
               isDarkMode: _settings.isDarkMode,
@@ -1263,7 +923,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
               overridePublisherFont: _settings.overridePublisherFont,
               onOverridePublisherFontChanged: (val) {
                 setSheetState(() {});
-                _applySettings(_settings.copyWith(overridePublisherFont: val));
+                _applySettings(
+                    _settings.copyWith(overridePublisherFont: val));
               },
               fontWeight: _settings.fontWeight,
               onFontWeightChanged: (w) {
@@ -1293,14 +954,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
               showPageSlider: _settings.showPageSlider,
               onShowPageSliderChanged: (val) {
                 setSheetState(() {});
-                setState(() => _settings = _settings.copyWith(showPageSlider: val));
-                StorageService.instance.saveBookSettings(widget.book.hash, _settings);
+                setState(
+                    () => _settings = _settings.copyWith(
+                          showPageSlider: val,
+                          showPageSliderExplicit: true,
+                        ));
+                _progressRepo
+                    .saveBookSettings(widget.book.hash, _settings);
               },
               quickActionsBar: _settings.quickActionsBar,
               onQuickActionsBarChanged: (val) {
                 setSheetState(() {});
-                setState(() => _settings = _settings.copyWith(quickActionsBar: val));
-                StorageService.instance.saveBookSettings(widget.book.hash, _settings);
+                setState(() =>
+                    _settings = _settings.copyWith(quickActionsBar: val));
+                _progressRepo
+                    .saveBookSettings(widget.book.hash, _settings);
               },
             );
           },
@@ -1310,6 +978,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _performSearch(String query, bool matchCase) {
+    _searchSubscription?.cancel();
     _searchSectionsNotifier.value = [];
     _allSearchMatches.clear();
     _totalMatchesNotifier.value = 0;
@@ -1317,17 +986,38 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _currentSearchQuery = query;
     _matchCase = matchCase;
     _isSearchingNotifier.value = true;
-    _bridge.searchBook(query, matchCase: matchCase);
+
+    _searchSubscription = _engine
+        .search(query, matchCase: matchCase)
+        .listen(
+      (section) {
+        if (!mounted) return;
+        final currentSections =
+            List<SearchSection>.from(_searchSectionsNotifier.value)
+              ..add(section);
+        _searchSectionsNotifier.value = currentSections;
+        _allSearchMatches.addAll(section.subitems);
+        _totalMatchesNotifier.value = _allSearchMatches.length;
+      },
+      onError: (_) {
+        if (mounted) _isSearchingNotifier.value = false;
+      },
+      onDone: () {
+        if (mounted) _isSearchingNotifier.value = false;
+      },
+    );
   }
 
   void _clearSearch() {
+    _searchSubscription?.cancel();
+    _searchSubscription = null;
     _searchSectionsNotifier.value = [];
     _allSearchMatches.clear();
     _totalMatchesNotifier.value = 0;
     _currentSearchMatchIndex = -1;
     _currentSearchQuery = '';
     _isSearchingNotifier.value = false;
-    _bridge.clearSearch();
+    _engine.clearSearch();
   }
 
   void _exitSearch() {
@@ -1348,7 +1038,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _isSearchActive = true;
       _showControls = false;
     });
-    _bridge.goToHref(match.cfi);
+    _engine.goToTarget(match.cfi);
   }
 
   void _goToPrevSearchMatch() {
@@ -1356,7 +1046,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     int newIdx = _currentSearchMatchIndex - 1;
     if (newIdx < 0) newIdx = _allSearchMatches.length - 1;
     setState(() => _currentSearchMatchIndex = newIdx);
-    _bridge.goToHref(_allSearchMatches[newIdx].cfi);
+    _engine.goToTarget(_allSearchMatches[newIdx].cfi);
   }
 
   void _goToNextSearchMatch() {
@@ -1364,7 +1054,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     int newIdx = _currentSearchMatchIndex + 1;
     if (newIdx >= _allSearchMatches.length) newIdx = 0;
     setState(() => _currentSearchMatchIndex = newIdx);
-    _bridge.goToHref(_allSearchMatches[newIdx].cfi);
+    _engine.goToTarget(_allSearchMatches[newIdx].cfi);
   }
 
   void _showSearchSheet() {
@@ -1405,15 +1095,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
         ),
         child: Row(
           children: [
-            // Close search
             IconButton(
               icon: const Icon(Icons.close_rounded, size: 20),
               tooltip: 'Exit search',
               onPressed: _exitSearch,
             ),
             const SizedBox(width: 4),
-
-            // Match count label
             Expanded(
               child: Text(
                 matchLabel,
@@ -1426,22 +1113,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-
-            // Previous match
             IconButton(
               icon: const Icon(Icons.chevron_left_rounded, size: 22),
               tooltip: 'Previous match',
               onPressed: hasMatches ? _goToPrevSearchMatch : null,
             ),
-
-            // Next match
             IconButton(
               icon: const Icon(Icons.chevron_right_rounded, size: 22),
               tooltip: 'Next match',
               onPressed: hasMatches ? _goToNextSearchMatch : null,
             ),
-
-            // Open full results list
             IconButton(
               icon: const Icon(Icons.list_rounded, size: 20),
               tooltip: 'All results',
@@ -1452,7 +1133,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
       ),
     );
   }
-
 
   @override
   Widget build(BuildContext context) {
@@ -1472,38 +1152,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
 
     final isWide = MediaQuery.of(context).size.width >= 850;
-    final showSidePanel = isWide && _activeSidePanel != ReaderSidePanelType.none;
+    final showSidePanel =
+        isWide && _activeSidePanel != ReaderSidePanelType.none;
 
     final readerStack = Stack(
       fit: StackFit.expand,
       children: [
-        // Underlying Reader View: Native pure-Dart fallback on desktop or Foliate WebView
+        // Engine-agnostic reading viewport
         Positioned.fill(
-          child: _isFallbackMode
-              ? _buildFallbackReaderBody(
-                  readerBg,
-                  readerFg,
-                  themeAccent,
-                  isWide: isWide,
-                )
-              : PageCurlOverlay(
-                  enabled: true,
-                  settings: _settings,
-                  backgroundColor: readerBg,
-                  textColor: readerFg,
-                  onNextPage: () {
-                    _resetInactivityTimer();
-                    _goNext();
-                  },
-                  onPrevPage: () {
-                    _resetInactivityTimer();
-                    _goPrev();
-                  },
-                  onToggleHUD: () {
-                    _toggleControls();
-                  },
-                  child: ReaderWebView(bridge: _bridge),
-                ),
+          child: _engine.buildView(context),
         ),
 
         // Desktop Open Sidebar Button when sidebar is collapsed
@@ -1524,331 +1181,340 @@ class _ReaderScreenState extends State<ReaderScreen> {
             ),
           ),
 
-          // In-App Software Brightness Dimming Overlay
-          if (_brightness < 1.0)
-            Positioned.fill(
-              child: IgnorePointer(
-                child: Container(
-                  color: Colors.black.withValues(
-                    alpha: ((1.0 - _brightness) * 0.85).clamp(0.0, 0.9),
-                  ),
+        // In-App Software Brightness Dimming Overlay
+        if (_brightness < 1.0)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Container(
+                color: Colors.black.withValues(
+                  alpha: ((1.0 - _brightness) * 0.85).clamp(0.0, 0.9),
                 ),
               ),
             ),
+          ),
 
-          // Top Center Chapter Title (Mobile only when controls are hidden)
-          if (!isWide && !_showControls && !_isSearchActive)
-            Positioned(
-              top: 14 + MediaQuery.of(context).padding.top,
-              left: 28,
-              right: 28,
-              child: Center(
-                child: Text(
-                  _formatHeaderTitle(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: readerFg.withValues(alpha: 0.65),
-                    letterSpacing: 0.2,
-                  ),
+        // Top Center Chapter Title (Mobile only when controls are hidden)
+        if (!isWide && !_showControls && !_isSearchActive)
+          Positioned(
+            top: 14 + MediaQuery.of(context).padding.top,
+            left: 28,
+            right: 28,
+            child: Center(
+              child: Text(
+                _formatHeaderTitle(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: readerFg.withValues(alpha: 0.65),
+                  letterSpacing: 0.2,
                 ),
               ),
             ),
+          ),
 
-          // Minimal Reading Page Number (Mobile only when controls are hidden)
-          if (!isWide && !_showControls && !_isSearchActive && !_isTtsActive)
-            Positioned(
-              bottom: 12 + MediaQuery.of(context).padding.bottom,
-              left: 0,
-              right: 0,
-              child: Center(
-                child: Text(
-                  _currentLocation?.currentLocation != null
-                      ? '${_currentLocation!.currentLocation}'
-                      : '${(_currentLocation?.percentage ?? widget.book.percentage).round()}%',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: readerFg.withValues(alpha: 0.7),
-                    letterSpacing: 0.2,
-                  ),
+        // Minimal Reading Page Number (Mobile only when controls are hidden)
+        if (!isWide && !_showControls && !_isSearchActive && !_isTtsActive)
+          Positioned(
+            bottom: 12 + MediaQuery.of(context).padding.bottom,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: Text(
+                _currentLocation?.currentLocation != null
+                    ? '${_currentLocation!.currentLocation}'
+                    : '${(_currentLocation?.percentage ?? widget.book.percentage).round()}%',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: readerFg.withValues(alpha: 0.7),
+                  letterSpacing: 0.2,
                 ),
               ),
             ),
+          ),
 
-          // Chapter / Book Progress Metric in Top Center (Mobile only when controls are visible)
-          if (!isWide && _showControls && !_isSearchActive)
-            ReaderProgressIndicator(
-              location: _currentLocation,
-              percentage: _currentLocation?.percentage ?? widget.book.percentage,
-              displayType: _settings.progressDisplayType == ProgressDisplayType.pageNumber
-                  ? ProgressDisplayType.pagesLeftInChapter
-                  : _settings.progressDisplayType,
-              displayLocation: ProgressDisplayLocation.topCenter,
+        // Chapter / Book Progress Metric in Top Center (Mobile only when controls are visible)
+        if (!isWide && _showControls && !_isSearchActive)
+          ReaderProgressIndicator(
+            location: _currentLocation,
+            percentage: _currentLocation?.percentage ?? widget.book.percentage,
+            displayType:
+                _settings.progressDisplayType == ProgressDisplayType.pageNumber
+                    ? ProgressDisplayType.pagesLeftInChapter
+                    : _settings.progressDisplayType,
+            displayLocation: ProgressDisplayLocation.topCenter,
+            accentColor: themeAccent,
+            onCycleDisplayType: () {
+              final nextType = _settings.progressDisplayType.next();
+              setState(() =>
+                  _settings = _settings.copyWith(progressDisplayType: nextType));
+              _progressRepo
+                  .saveBookSettings(widget.book.hash, _settings);
+            },
+          ),
+
+        // Floating In-Reader Search Stepper Bar
+        if (_isSearchActive)
+          Positioned(
+            top: MediaQuery.of(context).padding.top + 8,
+            left: 16,
+            right: 16,
+            child: _buildFloatingSearchBar(colors),
+          ),
+
+        // Top Right Close Button (Mobile only)
+        if (!isWide && _showControls && !_isSearchActive)
+          ReaderCloseButton(
+            onClose: () => Navigator.of(context).pop(),
+            accentColor: themeAccent,
+          ),
+
+        // Animated Silk Ribbon Bookmark
+        if (!isWide && !_showControls && _isBookmarked)
+          SilkRibbonBookmark(
+            isBookmarked: _isBookmarked,
+            onToggle: _toggleBookmark,
+          ),
+
+        // Bottom Center Page Metric (Mobile only when controls are visible)
+        if (!isWide && _showControls && !_isSearchActive && !_isTtsActive)
+          Positioned(
+            bottom: 16 + MediaQuery.of(context).padding.bottom,
+            left: 64,
+            right: 64,
+            child: Center(
+              child: Text(
+                _currentLocation != null &&
+                        _currentLocation!.currentLocation != null &&
+                        _currentLocation!.totalLocations != null &&
+                        _currentLocation!.totalLocations! > 0
+                    ? '${_currentLocation!.currentLocation} of ${_currentLocation!.totalLocations}'
+                    : '${(_currentLocation?.percentage ?? widget.book.percentage).round()}%',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: readerFg.withValues(alpha: 0.85),
+                  letterSpacing: -0.2,
+                ),
+              ),
+            ),
+          ),
+
+        // Floating Bottom Page Scrubber Slider (Mobile only)
+        if (!isWide &&
+            _showControls &&
+            !_isSearchActive &&
+            _settings.showPageSlider &&
+            !_isTtsActive)
+          ReaderPageSliderBar(
+            progressPercentage:
+                (_currentLocation?.percentage ?? widget.book.percentage),
+            location: _currentLocation,
+            toc: _tableOfContents,
+            accentColor: themeAccent,
+            onScrubPercentage: (val) {
+              _resetInactivityTimer();
+              _engine.goToPercentage(val);
+            },
+            onPrevPage: () {
+              _resetInactivityTimer();
+              _engine.previousPage();
+            },
+            onNextPage: () {
+              _resetInactivityTimer();
+              _engine.nextPage();
+            },
+          ),
+
+        // Floating Action Capsule (Mobile only)
+        if (!isWide &&
+            _showControls &&
+            !_isSearchActive &&
+            _selectedText == null &&
+            !_isTtsActive)
+          Positioned(
+            bottom: 12 + MediaQuery.of(context).padding.bottom,
+            right: 18,
+            child: FloatingReaderCapsule(
               accentColor: themeAccent,
-              onCycleDisplayType: () {
-                final nextType = _settings.progressDisplayType.next();
-                setState(() => _settings = _settings.copyWith(progressDisplayType: nextType));
-                StorageService.instance.saveBookSettings(widget.book.hash, _settings);
-              },
+              onTap: _showReaderMenuSheet,
             ),
+          ),
 
-          // Floating In-Reader Search Stepper Bar (Active search match session)
-          if (_isSearchActive)
-            Positioned(
-              top: MediaQuery.of(context).padding.top + 8,
-              left: 16,
-              right: 16,
-              child: _buildFloatingSearchBar(colors),
-            ),
-
-          // Top Right Close Button (Mobile only)
-          if (!isWide && _showControls && !_isSearchActive)
-            ReaderCloseButton(
-              onClose: () => Navigator.of(context).pop(),
-              accentColor: themeAccent,
-            ),
-
-          // Animated Silk Ribbon Bookmark (Mobile only when bookmarked & controls hidden)
-          if (!isWide && !_showControls && _isBookmarked)
-            SilkRibbonBookmark(
-              isBookmarked: _isBookmarked,
-              onToggle: _toggleBookmark,
-            ),
-
-          // Bottom Center Page Metric (Mobile only when controls are visible)
-          if (!isWide && _showControls && !_isSearchActive && !_isTtsActive)
-            Positioned(
-              bottom: 16 + MediaQuery.of(context).padding.bottom,
-              left: 64,
-              right: 64,
-              child: Center(
-                child: Text(
-                  _currentLocation != null &&
-                          _currentLocation!.currentLocation != null &&
-                          _currentLocation!.totalLocations != null &&
-                          _currentLocation!.totalLocations! > 0
-                      ? '${_currentLocation!.currentLocation} of ${_currentLocation!.totalLocations}'
-                      : '${(_currentLocation?.percentage ?? widget.book.percentage).round()}%',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: readerFg.withValues(alpha: 0.85),
-                    letterSpacing: -0.2,
-                  ),
-                ),
-              ),
-            ),
-
-          // Floating Bottom Page Scrubber Slider (Mobile only)
-          if (!isWide && _showControls && !_isSearchActive && _settings.showPageSlider && !_isTtsActive)
-            ReaderPageSliderBar(
-              progressPercentage: (_currentLocation?.percentage ?? widget.book.percentage),
-              location: _currentLocation,
-              toc: _tableOfContents,
-              accentColor: themeAccent,
-              onScrubPercentage: (val) {
-                _resetInactivityTimer();
-                _bridge.goToPercentage(val);
-              },
-              onPrevPage: () {
-                _resetInactivityTimer();
-                _goPrev();
-              },
-              onNextPage: () {
-                _resetInactivityTimer();
-                _goNext();
-              },
-            ),
-
-          // Floating Action Capsule (Mobile only)
-          if (!isWide && _showControls && !_isSearchActive && _selectedText == null && !_isTtsActive)
-            Positioned(
-              bottom: 12 + MediaQuery.of(context).padding.bottom,
-              right: 18,
-              child: FloatingReaderCapsule(
+        // Desktop Bottom Reading Scrubber
+        if (isWide)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: AnimatedSlide(
+              offset: (_isHoveringBottom || _isScrubberPopoverOpen)
+                  ? Offset.zero
+                  : const Offset(0, 1.05),
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              child: DesktopReadingScrubber(
+                location: _currentLocation,
+                percentage:
+                    _currentLocation?.percentage ?? widget.book.percentage,
+                toc: _tableOfContents,
                 accentColor: themeAccent,
-                onTap: _showReaderMenuSheet,
-              ),
-            ),
-
-          // Desktop Foliate Bottom Reading Scrubber (Image 2 & 3)
-          if (isWide)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: AnimatedSlide(
-                offset: (_isHoveringBottom || _isScrubberPopoverOpen)
-                    ? Offset.zero
-                    : const Offset(0, 1.05),
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
-                child: DesktopReadingScrubber(
-                  location: _currentLocation,
-                  percentage: _currentLocation?.percentage ?? widget.book.percentage,
-                  toc: _tableOfContents,
-                  accentColor: themeAccent,
-                  readerFg: readerFg,
-                  readerBg: readerBg,
-                  isTtsActive: _isTtsActive,
-                  onPrevPage: () {
-                    _resetInactivityTimer();
-                    _goPrev();
-                  },
-                  onNextPage: () {
-                    _resetInactivityTimer();
-                    _goNext();
-                  },
-                  onUndo: () {
-                    _bridge.historyBack();
-                  },
-                  onRedo: () {
-                    _bridge.historyForward();
-                  },
-                  onScrubPercentage: (val) {
-                    _resetInactivityTimer();
-                    if (_isFallbackMode) {
-                      _fallbackScrubToPercentage(val);
-                    } else {
-                      _bridge.goToPercentage(val);
-                    }
-                  },
-                  onToggleTts: _toggleTts,
-                  onFirstSection: _navigateToFirstSection,
-                  onPrevSection: () => _navigateSection(-1),
-                  onNextSection: () => _navigateSection(1),
-                  onLastSection: _navigateToLastSection,
-                  onLocationSubmitted: (loc) {
-                    if (_isFallbackMode) {
-                      _onDesktopLocationSubmitted(loc);
-                    } else {
-                      _bridge.goToLocation(loc);
-                    }
-                  },
-                  onPopoverVisibilityChanged: (isOpen) {
-                    setState(() => _isScrubberPopoverOpen = isOpen);
-                  },
-                ),
-              ),
-            ),
-
-          // Floating Audio Control Bar (TTS Narration)
-          if (_isTtsActive)
-            Positioned(
-              bottom: 12 + MediaQuery.of(context).padding.bottom,
-              left: 12,
-              right: 12,
-              child: TtsFloatingBar(
-                state: _ttsService.state,
-                currentIndex: _ttsService.currentIndex,
-                totalParagraphs: _ttsService.totalParagraphs,
-                speechRate: _ttsService.speechRate,
-                chapterTitle: _currentLocation?.sectionTitle,
-                accentColor: themeAccent,
-                isDarkMode: _settings.isDarkMode,
-                onPlayPause: () {
-                  if (_ttsService.isPlaying) {
-                    _ttsService.pause();
-                  } else {
-                    _ttsService.play();
-                  }
+                readerFg: readerFg,
+                readerBg: readerBg,
+                isTtsActive: _isTtsActive,
+                onPrevPage: () {
+                  _resetInactivityTimer();
+                  _engine.previousPage();
                 },
-                onPrevious: () => _ttsService.previousParagraph(),
-                onNext: () => _ttsService.nextParagraph(),
-                onCycleSpeed: () => _ttsService.cycleSpeechRate(),
-                onClose: _stopTts,
-              ),
-            ),
-
-          // Contextual Selection Annotation Bar
-          if (_selectedText != null)
-            Positioned(
-              bottom: 24,
-              left: 0,
-              right: 0,
-              child: ReaderAnnotationBar(
-                selectedText: _selectedText!,
-                cfi: _selectedCfi,
-                bookTitle: widget.book.title,
-                author: widget.book.author,
-                coverUri: widget.book.coverUri,
-                onBeforeAction: () {
-                  _bridge.clearSelection();
-                  if (mounted) {
-                    setState(() {
-                      _selectedText = null;
-                      _selectedCfi = null;
-                    });
-                  }
+                onNextPage: () {
+                  _resetInactivityTimer();
+                  _engine.nextPage();
                 },
-                onSave: (cfi, color, note) async {
-                  final annotation = Annotation(
-                    id: const Uuid().v4(),
-                    bookHash: widget.book.hash,
-                    cfi: cfi,
-                    text: _selectedText!,
-                    note: note,
-                    color: color,
-                    createdAt: DateTime.now().millisecondsSinceEpoch,
-                  );
-                  await StorageService.instance.saveAnnotation(annotation);
-                  await _bridge.addAnnotation(cfi, color, note: note);
-                  await _bridge.clearSelection();
-                  if (mounted) {
-                    setState(() {
-                      _selectedText = null;
-                      _selectedCfi = null;
-                    });
-                    _reloadAnnotations();
-                  }
+                onUndo: () => _engine.historyBack(),
+                onRedo: () => _engine.historyForward(),
+                onScrubPercentage: (val) {
+                  _resetInactivityTimer();
+                  _engine.goToPercentage(val);
                 },
-                onDismiss: () {
-                  _bridge.clearSelection();
-                  if (mounted) {
-                    setState(() {
-                      _selectedText = null;
-                      _selectedCfi = null;
-                    });
-                  }
+                onToggleTts: _toggleTts,
+                onFirstSection: _navigateToFirstSection,
+                onPrevSection: () => _navigateSection(-1),
+                onNextSection: () => _navigateSection(1),
+                onLastSection: _navigateToLastSection,
+                onLocationSubmitted: (loc) => _engine.goToLocation(loc),
+                onPopoverVisibilityChanged: (isOpen) {
+                  setState(() => _isScrubberPopoverOpen = isOpen);
                 },
               ),
             ),
+          ),
 
-          // Engine Error View
-          if (_engineError != null)
-            _buildEngineErrorView(colors, readerBg, readerFg, themeAccent),
+        // Floating Audio Control Bar (TTS Narration)
+        if (_isTtsActive)
+          Positioned(
+            bottom: 12 + MediaQuery.of(context).padding.bottom,
+            left: 12,
+            right: 12,
+            child: TtsFloatingBar(
+              state: _ttsService.state,
+              currentIndex: _ttsService.currentIndex,
+              totalParagraphs: _ttsService.totalParagraphs,
+              speechRate: _ttsService.speechRate,
+              chapterTitle: _currentLocation?.sectionTitle,
+              accentColor: themeAccent,
+              isDarkMode: _settings.isDarkMode,
+              onPlayPause: () {
+                if (_ttsService.isPlaying) {
+                  _ttsService.pause();
+                } else {
+                  _ttsService.play();
+                }
+              },
+              onPrevious: () => _ttsService.previousParagraph(),
+              onNext: () => _ttsService.nextParagraph(),
+              onCycleSpeed: () => _ttsService.cycleSpeechRate(),
+              onClose: _stopTts,
+            ),
+          ),
 
-          // Full-screen Loading Overlay
-          if (!_isReady && _engineError == null)
-            Container(
-              color: readerBg,
-              child: Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    CircularProgressIndicator(
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        themeAccent,
-                      ),
+        // Contextual Selection Annotation Bar
+        if (_selectedText != null)
+          Positioned(
+            bottom: 24,
+            left: 0,
+            right: 0,
+            child: ReaderAnnotationBar(
+              selectedText: _selectedText!,
+              cfi: _selectedCfi,
+              bookTitle: widget.book.title,
+              author: widget.book.author,
+              coverUri: widget.book.coverUri,
+              onBeforeAction: () {
+                _engine.clearSelection();
+                if (mounted) {
+                  setState(() {
+                    _activeSelection = null;
+                    _selectedText = null;
+                    _selectedCfi = null;
+                  });
+                }
+              },
+              onSave: (cfi, color, note) async {
+                final now = DateTime.now().millisecondsSinceEpoch;
+                final sel = _activeSelection;
+                final annotation = Annotation(
+                  id: const Uuid().v4(),
+                  bookHash: widget.book.hash,
+                  cfi: cfi,
+                  chapterIndex:
+                      sel?.chapterIndex ?? _currentLocation?.chapterIndex,
+                  charOffset:
+                      sel?.startCharOffset ?? _currentLocation?.charOffset,
+                  text: _selectedText!,
+                  quotePrefix: sel?.quotePrefix,
+                  quoteSuffix: sel?.quoteSuffix,
+                  note: note,
+                  color: color,
+                  createdAt: now,
+                  updatedAt: now,
+                );
+                await _progressRepo.saveAnnotation(annotation);
+                await _engine.addAnnotation(annotation);
+                await _engine.clearSelection();
+                if (mounted) {
+                  setState(() {
+                    _activeSelection = null;
+                    _selectedText = null;
+                    _selectedCfi = null;
+                  });
+                  _reloadAnnotations();
+                }
+              },
+              onDismiss: () {
+                _engine.clearSelection();
+                if (mounted) {
+                  setState(() {
+                    _activeSelection = null;
+                    _selectedText = null;
+                    _selectedCfi = null;
+                  });
+                }
+              },
+            ),
+          ),
+
+        // Engine Error View
+        if (_engineError != null)
+          _buildEngineErrorView(colors, readerBg, readerFg, themeAccent),
+
+        // Full-screen Loading Overlay
+        if (!_isReady && _engineError == null)
+          Container(
+            color: readerBg,
+            child: Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  CircularProgressIndicator(
+                    valueColor: AlwaysStoppedAnimation<Color>(themeAccent),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Opening book...',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: readerFg.withValues(alpha: 0.7),
                     ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Opening book...',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: readerFg.withValues(alpha: 0.7),
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
-        ],
-      );
+          ),
+      ],
+    );
 
     final body = showSidePanel
         ? Row(
@@ -1860,7 +1526,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 currentLocation: _currentLocation,
                 onChapterSelected: (href) {
                   _resetInactivityTimer();
-                  _navigateToHref(href);
+                  _engine.goToTarget(href);
                 },
                 searchSectionsNotifier: _searchSectionsNotifier,
                 isSearchingNotifier: _isSearchingNotifier,
@@ -1873,21 +1539,23 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 bookmarks: _bookmarks,
                 onSelectBookmark: (b) {
                   _resetInactivityTimer();
-                  _bridge.goToHref(b.cfi);
+                  _engine.goToTarget(b.cfi);
                 },
                 onDeleteBookmark: (b) async {
-                  await StorageService.instance.deleteBookmark(widget.book.hash, b.cfi);
+                  await _progressRepo
+                      .deleteBookmark(widget.book.hash, b.cfi);
                   _reloadBookmarks();
                   _checkBookmarkStatus();
                 },
                 annotations: _annotations,
                 onSelectAnnotation: (ann) {
                   _resetInactivityTimer();
-                  _bridge.goToHref(ann.cfi);
+                  _engine.goToTarget(ann.cfi);
                 },
                 onDeleteAnnotation: (ann) async {
-                  await StorageService.instance.deleteAnnotation(widget.book.hash, ann.cfi);
-                  await _bridge.deleteAnnotation(ann.cfi);
+                  await _progressRepo
+                      .deleteAnnotation(widget.book.hash, ann.cfi);
+                  await _engine.deleteAnnotation(ann.cfi);
                   _reloadAnnotations();
                 },
                 onClose: () {
@@ -1927,14 +1595,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
           PageForwardIntent: CallbackAction<PageForwardIntent>(
             onInvoke: (_) {
               _resetInactivityTimer();
-              _goNext();
+              _engine.nextPage();
               return null;
             },
           ),
           PageBackwardIntent: CallbackAction<PageBackwardIntent>(
             onInvoke: (_) {
               _resetInactivityTimer();
-              _goPrev();
+              _engine.previousPage();
               return null;
             },
           ),
@@ -1996,573 +1664,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
           child: Scaffold(
             backgroundColor: readerBg,
             body: interactiveBody,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFallbackReaderBody(
-    Color readerBg,
-    Color readerFg,
-    Color themeAccent, {
-    bool isWide = false,
-  }) {
-    if (_fallbackChapters.isEmpty && _desktopSpreads.isEmpty) {
-      return Center(
-        child: Text(
-          'No readable text found in this book.',
-          style: TextStyle(color: readerFg),
-        ),
-      );
-    }
-
-    final fontFamily = _settings.fontFamily;
-    final fontSize = _settings.fontSize;
-    final lineHeight = _settings.lineHeight;
-
-    TextAlign align;
-    switch (_settings.textAlign.toLowerCase()) {
-      case 'left':
-        align = TextAlign.left;
-        break;
-      case 'center':
-        align = TextAlign.center;
-        break;
-      case 'right':
-        align = TextAlign.right;
-        break;
-      case 'justify':
-      default:
-        align = TextAlign.justify;
-        break;
-    }
-
-    final effectiveFontFamily = (fontFamily.isEmpty || fontFamily.toLowerCase() == 'serif')
-        ? 'Georgia'
-        : fontFamily;
-    const fontFallbacks = [
-      'Georgia',
-      'Garamond',
-      'Palatino Linotype',
-      'Palatino',
-      'Liberation Serif',
-      'Times New Roman',
-      'serif',
-    ];
-
-    // Desktop Two-Page Spread Horizontal Paged Reader (Foliate Linux UX)
-    if (isWide && _desktopSpreads.isNotEmpty) {
-      return Focus(
-        autofocus: true,
-        onKeyEvent: (node, event) {
-          if (event is KeyDownEvent) {
-            if (event.logicalKey == LogicalKeyboardKey.arrowLeft ||
-                event.logicalKey == LogicalKeyboardKey.pageUp) {
-              _desktopPrevSpread();
-              return KeyEventResult.handled;
-            } else if (event.logicalKey == LogicalKeyboardKey.arrowRight ||
-                event.logicalKey == LogicalKeyboardKey.pageDown ||
-                event.logicalKey == LogicalKeyboardKey.space) {
-              _desktopNextSpread();
-              return KeyEventResult.handled;
-            }
-          }
-          return KeyEventResult.ignored;
-        },
-        child: Container(
-          color: readerBg,
-          child: Stack(
-            children: [
-              PageView.builder(
-                controller: _desktopPageController,
-                itemCount: _desktopSpreads.length,
-                onPageChanged: _onSpreadChanged,
-                physics: const ClampingScrollPhysics(),
-                itemBuilder: (context, index) {
-                  final spread = _desktopSpreads[index];
-                  return _buildDesktopSpreadView(
-                    spread: spread,
-                    effectiveFontFamily: effectiveFontFamily,
-                    fontFallbacks: fontFallbacks,
-                    fontSize: fontSize,
-                    lineHeight: lineHeight,
-                    align: align,
-                    readerFg: readerFg,
-                    readerBg: readerBg,
-                  );
-                },
-              ),
-              // Horizontal click navigation zones (margins)
-              Positioned.fill(
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 120,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: _desktopPrevSpread,
-                      ),
-                    ),
-                    Expanded(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: _toggleControls,
-                      ),
-                    ),
-                    SizedBox(
-                      width: 120,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: _desktopNextSpread,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    // Mobile Single-Page Horizontal Swipeable Reader with Vertical Space
-    if (_mobilePages.isNotEmpty) {
-      final edgeZoneWidth = (MediaQuery.of(context).size.width * 0.22).clamp(50.0, 96.0);
-      return Focus(
-        autofocus: true,
-        onKeyEvent: (node, event) {
-          if (event is KeyDownEvent) {
-            if (event.logicalKey == LogicalKeyboardKey.arrowLeft ||
-                event.logicalKey == LogicalKeyboardKey.pageUp) {
-              _mobilePrevPage();
-              return KeyEventResult.handled;
-            } else if (event.logicalKey == LogicalKeyboardKey.arrowRight ||
-                event.logicalKey == LogicalKeyboardKey.pageDown ||
-                event.logicalKey == LogicalKeyboardKey.space) {
-              _mobileNextPage();
-              return KeyEventResult.handled;
-            }
-          }
-          return KeyEventResult.ignored;
-        },
-        child: Container(
-          color: readerBg,
-          child: Stack(
-            children: [
-              PageView.builder(
-                controller: _mobilePageController,
-                itemCount: _mobilePages.length,
-                onPageChanged: _onMobilePageChanged,
-                physics: const ClampingScrollPhysics(),
-                itemBuilder: (context, index) {
-                  final page = _mobilePages[index];
-                  return _buildMobilePageView(
-                    page: page,
-                    effectiveFontFamily: effectiveFontFamily,
-                    fontFallbacks: fontFallbacks,
-                    fontSize: fontSize,
-                    lineHeight: lineHeight,
-                    align: align,
-                    readerFg: readerFg,
-                    readerBg: readerBg,
-                  );
-                },
-              ),
-              // Mobile click navigation zones: left -> prev, center -> HUD toggle, right -> next
-              Positioned.fill(
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: edgeZoneWidth,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: _mobilePrevPage,
-                      ),
-                    ),
-                    Expanded(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: _toggleControls,
-                      ),
-                    ),
-                    SizedBox(
-                      width: edgeZoneWidth,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: _mobileNextPage,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    // Mobile fallback column layout
-    final currentChapter = _fallbackChapters.isNotEmpty
-        ? _fallbackChapters[_fallbackChapterIndex.clamp(0, _fallbackChapters.length - 1)]
-        : null;
-
-    final horizontalPadding = (_settings.margin * 300.0).clamp(20.0, 120.0);
-
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: _toggleControls,
-      child: Container(
-        color: readerBg,
-        child: SafeArea(
-          child: Column(
-            children: [
-              if (currentChapter != null)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          currentChapter.title,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: readerFg.withValues(alpha: 0.6),
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              Expanded(
-                child: SingleChildScrollView(
-                  controller: _fallbackScrollController,
-                  padding: EdgeInsets.symmetric(
-                    horizontal: horizontalPadding,
-                    vertical: 24.0,
-                  ),
-                  child: SelectionArea(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (currentChapter != null) ...[
-                          Text(
-                            currentChapter.title,
-                            style: TextStyle(
-                              fontFamily: effectiveFontFamily,
-                              fontFamilyFallback: fontFallbacks,
-                              fontSize: fontSize * 1.35,
-                              fontWeight: FontWeight.bold,
-                              color: readerFg,
-                              height: 1.3,
-                            ),
-                            textAlign: align,
-                          ),
-                          const SizedBox(height: 24),
-                          ...currentChapter.paragraphs.map(
-                            (paragraph) => Padding(
-                              padding: const EdgeInsets.only(bottom: 16.0),
-                              child: Text(
-                                paragraph,
-                                textAlign: align,
-                                style: TextStyle(
-                                  fontFamily: effectiveFontFamily,
-                                  fontFamilyFallback: fontFallbacks,
-                                  fontSize: fontSize,
-                                  height: lineHeight,
-                                  color: readerFg,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 36),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            TextButton.icon(
-                              onPressed: _fallbackChapterIndex > 0
-                                  ? _fallbackPrevChapter
-                                  : null,
-                              icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                              label: const Text('Previous Chapter'),
-                              style: TextButton.styleFrom(
-                                foregroundColor: themeAccent,
-                                disabledForegroundColor:
-                                    readerFg.withValues(alpha: 0.3),
-                              ),
-                            ),
-                            Text(
-                              '${_fallbackChapterIndex + 1} of ${_fallbackChapters.length}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: readerFg.withValues(alpha: 0.7),
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            TextButton.icon(
-                              onPressed: _fallbackChapterIndex <
-                                      _fallbackChapters.length - 1
-                                  ? _fallbackNextChapter
-                                  : null,
-                              icon: const Icon(Icons.arrow_forward_rounded, size: 18),
-                              label: const Text('Next Chapter'),
-                              style: TextButton.styleFrom(
-                                foregroundColor: themeAccent,
-                                disabledForegroundColor:
-                                    readerFg.withValues(alpha: 0.3),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 48),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildDesktopSpreadView({
-    required TwoPageSpread spread,
-    required String effectiveFontFamily,
-    required List<String> fontFallbacks,
-    required double fontSize,
-    required double lineHeight,
-    required TextAlign align,
-    required Color readerFg,
-    required Color readerBg,
-  }) {
-    return Container(
-      color: readerBg,
-      child: Center(
-        child: SelectionArea(
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 1350),
-            padding: const EdgeInsets.symmetric(horizontal: 48, vertical: 32),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Left Page
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (spread.isChapterStart && spread.chapterTitle != null && spread.chapterTitle!.isNotEmpty) ...[
-                        Text(
-                          spread.chapterTitle!,
-                          style: TextStyle(
-                            fontFamily: effectiveFontFamily,
-                            fontFamilyFallback: fontFallbacks,
-                            fontSize: fontSize * 1.35,
-                            fontWeight: FontWeight.bold,
-                            color: readerFg,
-                            height: 1.3,
-                          ),
-                          textAlign: align == TextAlign.justify ? TextAlign.left : align,
-                        ),
-                        const SizedBox(height: 24),
-                      ] else ...[
-                        const SizedBox(height: 16),
-                      ],
-                      Expanded(
-                        child: SingleChildScrollView(
-                          physics: const NeverScrollableScrollPhysics(),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: spread.leftParagraphs.map(
-                              (p) => Padding(
-                                padding: const EdgeInsets.only(bottom: 14.0),
-                                child: Text(
-                                  p,
-                                  textAlign: align,
-                                  style: TextStyle(
-                                    fontFamily: effectiveFontFamily,
-                                    fontFamilyFallback: fontFallbacks,
-                                    fontSize: fontSize,
-                                    height: lineHeight,
-                                    color: readerFg,
-                                  ),
-                                ),
-                              ),
-                            ).toList(),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Align(
-                        alignment: Alignment.center,
-                        child: Text(
-                          'Loc. ${spread.leftLoc} of ${spread.totalLocs}',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontFamily: effectiveFontFamily,
-                            fontFamilyFallback: fontFallbacks,
-                            color: readerFg.withValues(alpha: 0.5),
-                            letterSpacing: 0.2,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Center Gutter (central spine of the book)
-                const SizedBox(width: 56),
-
-                // Right Page
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const SizedBox(height: 16),
-                      Expanded(
-                        child: SingleChildScrollView(
-                          physics: const NeverScrollableScrollPhysics(),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: spread.rightParagraphs.map(
-                              (p) => Padding(
-                                padding: const EdgeInsets.only(bottom: 14.0),
-                                child: Text(
-                                  p,
-                                  textAlign: align,
-                                  style: TextStyle(
-                                    fontFamily: effectiveFontFamily,
-                                    fontFamilyFallback: fontFallbacks,
-                                    fontSize: fontSize,
-                                    height: lineHeight,
-                                    color: readerFg,
-                                  ),
-                                ),
-                              ),
-                            ).toList(),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Align(
-                        alignment: Alignment.center,
-                        child: Text(
-                          'Loc. ${spread.rightLoc} of ${spread.totalLocs}',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontFamily: effectiveFontFamily,
-                            fontFamilyFallback: fontFallbacks,
-                            color: readerFg.withValues(alpha: 0.5),
-                            letterSpacing: 0.2,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMobilePageView({
-    required MobilePage page,
-    required String effectiveFontFamily,
-    required List<String> fontFallbacks,
-    required double fontSize,
-    required double lineHeight,
-    required TextAlign align,
-    required Color readerFg,
-    required Color readerBg,
-  }) {
-    final mediaQuery = MediaQuery.of(context);
-    final topSafe = mediaQuery.padding.top;
-    final bottomSafe = mediaQuery.padding.bottom;
-
-    // Ample vertical space for separate pages during swipe animation:
-    // Ensures clean breathing room above and below the page content,
-    // keeping it clear of the top header title and bottom indicators.
-    final topVerticalSpace = topSafe + 56.0;
-    final bottomVerticalSpace = bottomSafe + 60.0;
-    final horizontalPadding = (_settings.margin * 240.0).clamp(24.0, 56.0);
-
-    return Container(
-      color: readerBg,
-      padding: EdgeInsets.only(
-        top: topVerticalSpace,
-        bottom: bottomVerticalSpace,
-        left: horizontalPadding,
-        right: horizontalPadding,
-      ),
-      child: Center(
-        child: SelectionArea(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (page.isChapterStart && page.chapterTitle != null && page.chapterTitle!.isNotEmpty) ...[
-                Text(
-                  page.chapterTitle!,
-                  style: TextStyle(
-                    fontFamily: effectiveFontFamily,
-                    fontFamilyFallback: fontFallbacks,
-                    fontSize: fontSize * 1.3,
-                    fontWeight: FontWeight.bold,
-                    color: readerFg,
-                    height: 1.3,
-                  ),
-                  textAlign: align == TextAlign.justify ? TextAlign.left : align,
-                ),
-                const SizedBox(height: 20),
-              ] else ...[
-                const SizedBox(height: 8),
-              ],
-              Expanded(
-                child: SingleChildScrollView(
-                  physics: const BouncingScrollPhysics(),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: page.paragraphs.map(
-                      (p) => Padding(
-                        padding: const EdgeInsets.only(bottom: 14.0),
-                        child: Text(
-                          p,
-                          textAlign: align,
-                          style: TextStyle(
-                            fontFamily: effectiveFontFamily,
-                            fontFamilyFallback: fontFallbacks,
-                            fontSize: fontSize,
-                            height: lineHeight,
-                            color: readerFg,
-                          ),
-                        ),
-                      ),
-                    ).toList(),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Align(
-                alignment: Alignment.center,
-                child: Text(
-                  'Loc. ${page.loc} of ${page.totalLocs}',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontFamily: effectiveFontFamily,
-                    fontFamilyFallback: fontFallbacks,
-                    color: readerFg.withValues(alpha: 0.5),
-                    letterSpacing: 0.2,
-                  ),
-                ),
-              ),
-            ],
           ),
         ),
       ),
@@ -2645,7 +1746,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                               _isReady = false;
                             });
                             _startWatchdogTimer();
-                            _loadBook();
+                            _openBookWithCurrentEngine();
                           },
                           child: const Text('Retry'),
                         ),

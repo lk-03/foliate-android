@@ -144,11 +144,17 @@ void main() {
     expect(find.text('Hyphenation'), findsOneWidget);
     expect(find.text('Page Animation & Transitions'), findsOneWidget);
     expect(find.text('Slide'), findsOneWidget);
+    expect(find.text('Curl'), findsOneWidget);
     expect(find.text('Scroll'), findsOneWidget);
     expect(find.text('Fast'), findsOneWidget);
     expect(find.text('Continuous Scrolled Mode'), findsOneWidget);
     expect(find.text('Two Columns (Landscape)'), findsOneWidget);
     expect(find.text('Pages Left'), findsOneWidget);
+
+    // Tap Curl animation chip
+    await tester.tap(find.text('Curl'));
+    await tester.pumpAndSettle();
+    expect(currentSettings.pageAnimationMode, equals(PageAnimationMode.curlShader));
 
     // Tap Fast animation chip
     await tester.tap(find.text('Fast'));

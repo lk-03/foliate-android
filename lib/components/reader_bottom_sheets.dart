@@ -251,10 +251,22 @@ class _ReaderLayoutSheetState extends State<ReaderLayoutSheet> {
                                 children: [
                                   _buildChoiceChip(
                                     label: 'Slide',
-                                    isSelected: _current.pageAnimationMode == PageAnimationMode.slide ||
-                                        _current.pageAnimationMode == PageAnimationMode.curl,
+                                    isSelected: _current.pageAnimationMode == PageAnimationMode.slide &&
+                                        _current.pageFlipping != 'vertical',
                                     onSelected: () => _update(_current.copyWith(
                                       pageAnimationMode: PageAnimationMode.slide,
+                                      pageFlipping: 'horizontal',
+                                    )),
+                                    colors: colors,
+                                    activeColor: activeColor,
+                                  ),
+                                  _buildChoiceChip(
+                                    label: 'Curl',
+                                    isSelected: (_current.pageAnimationMode == PageAnimationMode.curlShader ||
+                                            _current.pageAnimationMode == PageAnimationMode.curl) &&
+                                        _current.pageFlipping != 'vertical',
+                                    onSelected: () => _update(_current.copyWith(
+                                      pageAnimationMode: PageAnimationMode.curlShader,
                                       pageFlipping: 'horizontal',
                                     )),
                                     colors: colors,
@@ -273,7 +285,8 @@ class _ReaderLayoutSheetState extends State<ReaderLayoutSheet> {
                                   ),
                                   _buildChoiceChip(
                                     label: 'Fast',
-                                    isSelected: _current.pageAnimationMode == PageAnimationMode.none,
+                                    isSelected: _current.pageAnimationMode == PageAnimationMode.none &&
+                                        _current.pageFlipping != 'vertical',
                                     onSelected: () => _update(_current.copyWith(
                                       pageAnimationMode: PageAnimationMode.none,
                                       pageFlipping: 'horizontal',
@@ -409,6 +422,21 @@ class _ReaderLayoutSheetState extends State<ReaderLayoutSheet> {
                     _buildCard(
                       colors: colors,
                       children: [
+                        SwitchListTile(
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                          title: const Text('Page Scrubber Slider', style: TextStyle(fontSize: 14)),
+                          subtitle: Text(
+                            'Show bottom progress slider for fast chapter scrubbing',
+                            style: TextStyle(fontSize: 12, color: colors.textMuted),
+                          ),
+                          value: _current.showPageSlider,
+                          activeThumbColor: activeColor,
+                          onChanged: (val) => _update(_current.copyWith(
+                            showPageSlider: val,
+                            showPageSliderExplicit: true,
+                          )),
+                        ),
+                        Divider(color: colors.border, height: 1),
                         SwitchListTile(
                           contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
                           title: const Text('Stay Awake', style: TextStyle(fontSize: 14)),

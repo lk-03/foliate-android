@@ -9,9 +9,12 @@ class Book {
   final String? coverUri;
   final String? filePath;
   final String? cfi;
+  final int? chapterIndex;
+  final int? charOffset;
   final double percentage;
   final int addedAt;
   final int? lastReadAt;
+  final int? updatedAt;
   final int totalReadingTimeMs;
   final bool isFavorite;
   final bool isPinned;
@@ -24,9 +27,12 @@ class Book {
     this.coverUri,
     this.filePath,
     this.cfi,
+    this.chapterIndex,
+    this.charOffset,
     this.percentage = 0.0,
     required this.addedAt,
     this.lastReadAt,
+    this.updatedAt,
     this.totalReadingTimeMs = 0,
     this.isFavorite = false,
     this.isPinned = false,
@@ -56,9 +62,12 @@ class Book {
     String? coverUri,
     String? filePath,
     String? cfi,
+    int? chapterIndex,
+    int? charOffset,
     double? percentage,
     int? addedAt,
     int? lastReadAt,
+    int? updatedAt,
     int? totalReadingTimeMs,
     bool? isFavorite,
     bool? isPinned,
@@ -71,9 +80,12 @@ class Book {
       coverUri: coverUri ?? this.coverUri,
       filePath: filePath ?? this.filePath,
       cfi: cfi ?? this.cfi,
+      chapterIndex: chapterIndex ?? this.chapterIndex,
+      charOffset: charOffset ?? this.charOffset,
       percentage: percentage ?? this.percentage,
       addedAt: addedAt ?? this.addedAt,
       lastReadAt: lastReadAt ?? this.lastReadAt,
+      updatedAt: updatedAt ?? this.updatedAt,
       totalReadingTimeMs: totalReadingTimeMs ?? this.totalReadingTimeMs,
       isFavorite: isFavorite ?? this.isFavorite,
       isPinned: isPinned ?? this.isPinned,
@@ -89,9 +101,12 @@ class Book {
       'coverUri': coverUri,
       'filePath': filePath,
       'cfi': cfi,
+      'chapterIndex': chapterIndex,
+      'charOffset': charOffset,
       'percentage': percentage,
       'addedAt': addedAt,
       'lastReadAt': lastReadAt,
+      'updatedAt': updatedAt,
       'totalReadingTimeMs': totalReadingTimeMs,
       'isFavorite': isFavorite,
       'isPinned': isPinned,
@@ -107,9 +122,12 @@ class Book {
       coverUri: map['coverUri'] as String?,
       filePath: map['filePath'] as String?,
       cfi: map['cfi'] as String?,
+      chapterIndex: (map['chapterIndex'] as num?)?.toInt(),
+      charOffset: (map['charOffset'] as num?)?.toInt(),
       percentage: (map['percentage'] as num?)?.toDouble() ?? 0.0,
       addedAt: (map['addedAt'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch,
       lastReadAt: (map['lastReadAt'] as num?)?.toInt(),
+      updatedAt: (map['updatedAt'] as num?)?.toInt(),
       totalReadingTimeMs: (map['totalReadingTimeMs'] as num?)?.toInt() ?? 0,
       isFavorite: map['isFavorite'] as bool? ?? false,
       isPinned: map['isPinned'] as bool? ?? false,
