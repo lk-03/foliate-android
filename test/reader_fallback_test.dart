@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foliate/models/models.dart';
+import 'package:foliate/reader/native/native_page_view.dart';
 import 'package:foliate/reader/reader.dart';
 import 'package:foliate/screens/reader_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -72,7 +73,7 @@ void main() {
       expect(find.text('Opening book...'), findsNothing);
 
       // Verify fallback mode rendered content with mobile swipeable PageView
-      expect(find.byType(SelectionArea), findsOneWidget);
+      expect(find.byType(NativePageContentView), findsOneWidget);
       expect(find.byType(PageView), findsOneWidget);
     });
 

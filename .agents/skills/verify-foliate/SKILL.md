@@ -73,7 +73,7 @@ Run the verification suite or individual layers via the helper script (or invoke
    - `flutter test -r expanded test/native_reader_test.dart`
    - `flutter test -r expanded test/reader_engine_test.dart`
    - `flutter test -r expanded test/reader_fallback_test.dart`
-   - `flutter test -r expanded test/desktop_reader_ui_test.dart`
+   - `flutter test -r expanded test/reader_improvements_test.dart`
 
 4. **Full verification sweep (doctor + analyze + unit + widget + cleanup)**
    ```bash

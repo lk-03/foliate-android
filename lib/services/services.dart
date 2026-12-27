@@ -7,5 +7,4 @@ export 'screen_awake_service.dart';
 export 'dictionary_service.dart';
 export 'tts_service.dart';
 export 'recommendation_service.dart';
-export 'keyboard_shortcuts.dart';
 export 'update_service.dart';

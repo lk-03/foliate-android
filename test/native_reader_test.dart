@@ -585,7 +585,9 @@ void main() {
     });
 
     testWidgets('ReaderScreen defaults to NativeFlutterReaderEngine for dummy.epub', (tester) async {
+      StorageService.instance.resetForTesting();
       SharedPreferences.setMockInitialValues({});
+      addTearDown(StorageService.instance.resetForTesting);
       final dummyFile = File('assets/dummy.epub');
       expect(dummyFile.existsSync(), isTrue);
 
@@ -607,13 +609,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(find.text('Opening book...'), findsNothing);
-      expect(find.byType(SelectionArea), findsOneWidget);
+      expect(find.byType(NativePageContentView), findsOneWidget);
       expect(find.byType(PageView), findsOneWidget);
       // Controls start hidden on initial book open
       expect(find.byType(ReaderTopBar), findsNothing);
       expect(find.byType(ReaderPageSliderBar), findsNothing);
 
-      // Tapping center over prose/SelectionArea toggles unified ReaderTopBar + ReaderPageSliderBar
+      // Tapping center over prose toggles unified ReaderTopBar + ReaderPageSliderBar
       await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
@@ -648,6 +650,7 @@ void main() {
     });
 
     testWidgets('Chapter navigation persists progress and restores on reopen', (tester) async {
+      StorageService.instance.resetForTesting();
       SharedPreferences.setMockInitialValues({});
       final tempDir = Directory.systemTemp.createTempSync('foliate_nav_persist_');
       addTearDown(() => tempDir.deleteSync(recursive: true));
@@ -684,12 +687,22 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // TOC sidebar displays Chapter One and Chapter Two
-      expect(find.text('Chapter One'), findsWidgets);
-      expect(find.text('Chapter Two'), findsWidgets);
+      // Tap center-top (away from SVG lightbox) to open mobile HUD, then open TOC bottom sheet
+      await tester.tapAt(const Offset(500, 120));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.byIcon(Icons.format_list_bulleted_rounded));
+      await tester.pumpAndSettle();
 
-      // Navigate to Chapter Two via TOC sidebar
-      await tester.tap(find.text('Chapter Two').first);
+      // TOC sheet displays Chapter One and Chapter Two
+      final tocSheet = find.byType(ReaderTOCSheet);
+      expect(tocSheet, findsOneWidget);
+      expect(find.descendant(of: tocSheet, matching: find.text('Chapter One')), findsOneWidget);
+      final ch2InToc = find.descendant(of: tocSheet, matching: find.text('Chapter Two'));
+      expect(ch2InToc, findsOneWidget);
+
+      // Navigate to Chapter Two via TOC sheet
+      await tester.tap(ch2InToc);
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 100)),
       );

@@ -1,7 +1,7 @@
-import 'dart:typed_data';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:xml/xml.dart';
 import '../../components/reader_hud_controls.dart';
@@ -34,6 +34,8 @@ class NativePageContentView extends StatefulWidget {
   final String? highlightedTtsBlockId;
   final Future<Uint8List?> Function(String archivePath) loadAssetBytes;
   final ValueChanged<ReaderTextSelection?> onSelectionChanged;
+  final ValueChanged<bool>? onSelectionActiveChanged;
+  final int selectionClearEpoch;
   final ValueChanged<String> onAnnotationTap;
   final NativeLinkTapCallback onLinkTap;
   final bool wrapInSelectionArea;
@@ -51,6 +53,8 @@ class NativePageContentView extends StatefulWidget {
     this.highlightedTtsBlockId,
     required this.loadAssetBytes,
     required this.onSelectionChanged,
+    this.onSelectionActiveChanged,
+    this.selectionClearEpoch = 0,
     required this.onAnnotationTap,
     required this.onLinkTap,
     this.wrapInSelectionArea = true,
@@ -60,9 +64,25 @@ class NativePageContentView extends StatefulWidget {
   State<NativePageContentView> createState() => _NativePageContentViewState();
 }
 
+typedef _SelPos = ({int sliceIdx, int offset});
+
 class _NativePageContentViewState extends State<NativePageContentView> {
   final List<TapGestureRecognizer> _recognizers = [];
-  double? _lastPointerYFraction;
+  final GlobalKey _stackKey = GlobalKey();
+  final Map<int, GlobalKey> _sliceTextKeys = {};
+  final Map<int, int> _sliceIndentChars = {};
+
+  // Active touch-selection range in visible-text coordinates per slice
+  _SelPos? _selStart;
+  _SelPos? _selEnd;
+  int? _anchorSliceIdx;
+  int _anchorWordStart = 0;
+  int _anchorWordEnd = 0;
+  List<Rect> _highlightRects = const [];
+  Rect? _startHandleAnchor;
+  Rect? _endHandleAnchor;
+
+  bool get _hasSelection => _selStart != null && _selEnd != null;
 
   @override
   void dispose() {
@@ -78,6 +98,19 @@ class _NativePageContentViewState extends State<NativePageContentView> {
         oldWidget.activeSearchQuery != widget.activeSearchQuery ||
         oldWidget.settings != widget.settings) {
       _disposeRecognizers();
+    }
+    if (oldWidget.page != widget.page ||
+        oldWidget.selectionClearEpoch != widget.selectionClearEpoch) {
+      _sliceTextKeys.clear();
+      _sliceIndentChars.clear();
+      if (_hasSelection) {
+        _resetSelectionState(notifyListeners: false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            widget.onSelectionActiveChanged?.call(false);
+          }
+        });
+      }
     }
   }
 
@@ -98,99 +131,301 @@ class _NativePageContentViewState extends State<NativePageContentView> {
     return rec;
   }
 
-  void _handleSelectionChanged(SelectedContent? content) {
-    final text = content?.plainText.trim() ?? '';
-    if (text.isEmpty) {
-      widget.onSelectionChanged(null);
+  int _compareSel(_SelPos a, _SelPos b) {
+    if (a.sliceIdx != b.sliceIdx) return a.sliceIdx.compareTo(b.sliceIdx);
+    return a.offset.compareTo(b.offset);
+  }
+
+  ({RenderParagraph para, RenderBox box, NativeTextSlice slice, int sliceIdx})?
+      _hitTestTextSlice(Offset globalPos) {
+    final entries = <({
+      RenderParagraph para,
+      RenderBox box,
+      NativeTextSlice slice,
+      int sliceIdx,
+      double distY,
+      Rect globalRect,
+    })>[];
+
+    for (var i = 0; i < widget.page.slices.length; i++) {
+      final slice = widget.page.slices[i];
+      if (slice is! NativeTextSlice) continue;
+      final ro = _sliceTextKeys[i]?.currentContext?.findRenderObject();
+      if (ro is! RenderParagraph || !ro.attached || !ro.hasSize) continue;
+      final topLeft = ro.localToGlobal(Offset.zero);
+      final rect = topLeft & ro.size;
+      if (rect.contains(globalPos)) {
+        return (para: ro, box: ro, slice: slice, sliceIdx: i);
+      }
+      final dy = globalPos.dy < rect.top
+          ? rect.top - globalPos.dy
+          : (globalPos.dy > rect.bottom ? globalPos.dy - rect.bottom : 0.0);
+      if (dy <= 24.0) {
+        entries.add((
+          para: ro,
+          box: ro,
+          slice: slice,
+          sliceIdx: i,
+          distY: dy,
+          globalRect: rect,
+        ));
+      }
+    }
+
+    if (entries.isEmpty) return null;
+    entries.sort((a, b) => a.distY.compareTo(b.distY));
+    final best = entries.first;
+    return (
+      para: best.para,
+      box: best.box,
+      slice: best.slice,
+      sliceIdx: best.sliceIdx,
+    );
+  }
+
+  ({int sliceIdx, int offset, int wordStart, int wordEnd})? _resolveWordAt(
+    Offset globalPos,
+  ) {
+    final hit = _hitTestTextSlice(globalPos);
+    if (hit == null) return null;
+    final indent = _sliceIndentChars[hit.sliceIdx] ?? 0;
+    final local = hit.box.globalToLocal(globalPos);
+    final clampedLocal = Offset(
+      local.dx.clamp(0.0, hit.box.size.width),
+      local.dy.clamp(0.0, hit.box.size.height),
+    );
+    final pos = hit.para.getPositionForOffset(clampedLocal);
+    final maxVisible = hit.slice.visibleText.length;
+    if (maxVisible <= 0) return null;
+
+    final adjustedPos = TextPosition(
+      offset: pos.offset.clamp(indent, indent + maxVisible),
+      affinity: pos.affinity,
+    );
+    final boundary = hit.para.getWordBoundary(adjustedPos);
+    var wStart = (boundary.start - indent).clamp(0, maxVisible);
+    var wEnd = (boundary.end - indent).clamp(0, maxVisible);
+    if (wEnd <= wStart) {
+      wStart = (adjustedPos.offset - indent).clamp(0, maxVisible - 1);
+      wEnd = (wStart + 1).clamp(wStart, maxVisible);
+    }
+    return (
+      sliceIdx: hit.sliceIdx,
+      offset: (adjustedPos.offset - indent).clamp(0, maxVisible),
+      wordStart: wStart,
+      wordEnd: wEnd,
+    );
+  }
+
+  _SelPos? _resolveCharAt(Offset globalPos) {
+    final hit = _hitTestTextSlice(globalPos);
+    if (hit == null) return null;
+    final indent = _sliceIndentChars[hit.sliceIdx] ?? 0;
+    final maxVisible = hit.slice.visibleText.length;
+    final local = hit.box.globalToLocal(globalPos);
+    final clampedLocal = Offset(
+      local.dx.clamp(0.0, hit.box.size.width),
+      local.dy.clamp(0.0, hit.box.size.height),
+    );
+    final pos = hit.para.getPositionForOffset(clampedLocal);
+    return (
+      sliceIdx: hit.sliceIdx,
+      offset: (pos.offset - indent).clamp(0, maxVisible),
+    );
+  }
+
+  void _beginLongPressSelection(LongPressStartDetails details) {
+    final resolved = _resolveWordAt(details.globalPosition);
+    if (resolved == null) return;
+    HapticFeedback.mediumImpact();
+    _anchorSliceIdx = resolved.sliceIdx;
+    _anchorWordStart = resolved.wordStart;
+    _anchorWordEnd = resolved.wordEnd;
+    _selStart = (sliceIdx: resolved.sliceIdx, offset: resolved.wordStart);
+    _selEnd = (sliceIdx: resolved.sliceIdx, offset: resolved.wordEnd);
+    widget.onSelectionActiveChanged?.call(true);
+    _rebuildHighlightGeometry();
+  }
+
+  void _updateLongPressSelection(LongPressMoveUpdateDetails details) {
+    if (_anchorSliceIdx == null) return;
+    final resolved = _resolveWordAt(details.globalPosition);
+    if (resolved == null) return;
+
+    final anchorStart =
+        (sliceIdx: _anchorSliceIdx!, offset: _anchorWordStart);
+    final anchorEnd = (sliceIdx: _anchorSliceIdx!, offset: _anchorWordEnd);
+    final currentMid = (sliceIdx: resolved.sliceIdx, offset: resolved.offset);
+
+    if (_compareSel(currentMid, anchorStart) < 0) {
+      _selStart = (sliceIdx: resolved.sliceIdx, offset: resolved.wordStart);
+      _selEnd = anchorEnd;
+    } else {
+      _selStart = anchorStart;
+      _selEnd = (sliceIdx: resolved.sliceIdx, offset: resolved.wordEnd);
+    }
+    _rebuildHighlightGeometry();
+  }
+
+  void _finishSelectionGesture() {
+    if (!_hasSelection) return;
+    _emitSelectionPayload();
+  }
+
+  void _updateHandleDrag(Offset globalPos, {required bool isStartHandle}) {
+    if (!_hasSelection) return;
+    final pos = _resolveCharAt(globalPos);
+    if (pos == null) return;
+
+    if (isStartHandle) {
+      if (_compareSel(pos, _selEnd!) < 0) {
+        _selStart = pos;
+      }
+    } else {
+      if (_compareSel(pos, _selStart!) > 0) {
+        _selEnd = pos;
+      }
+    }
+    _rebuildHighlightGeometry();
+  }
+
+  void _rebuildHighlightGeometry() {
+    final start = _selStart;
+    final end = _selEnd;
+    final stackRo = _stackKey.currentContext?.findRenderObject();
+    if (start == null ||
+        end == null ||
+        stackRo is! RenderBox ||
+        !stackRo.attached) {
+      if (mounted) {
+        setState(() {
+          _highlightRects = const [];
+          _startHandleAnchor = null;
+          _endHandleAnchor = null;
+        });
+      }
       return;
     }
 
-    // Map selected text back to the matching slice on this page for exact
-    // chapterIndex + charOffset + quote context + CFI.
-    var resolvedCfi = widget.page.cfi;
-    int? startCharOffset;
-    int? endCharOffset;
-    String? quotePrefix;
-    String? quoteSuffix;
-    int? matchedSliceIndex;
+    final rects = <Rect>[];
+    for (var i = start.sliceIdx; i <= end.sliceIdx; i++) {
+      if (i < 0 || i >= widget.page.slices.length) continue;
+      final slice = widget.page.slices[i];
+      if (slice is! NativeTextSlice) continue;
+      final paraRo = _sliceTextKeys[i]?.currentContext?.findRenderObject();
+      if (paraRo is! RenderParagraph || !paraRo.attached || !paraRo.hasSize) {
+        continue;
+      }
 
-    for (var sliceIdx = 0; sliceIdx < widget.page.slices.length; sliceIdx++) {
-      final slice = widget.page.slices[sliceIdx];
-      if (slice is NativeTextSlice) {
-        final visible = slice.visibleText;
-        final localMatch = visible.indexOf(text);
-        if (localMatch >= 0) {
-          matchedSliceIndex = sliceIdx;
-          final sliceBase = slice.textBlock.startCharOffset + slice.localStartChar;
-          startCharOffset = sliceBase + localMatch;
-          endCharOffset = startCharOffset + text.length;
-          final preStart = (localMatch - 24).clamp(0, localMatch);
-          final postEnd = (localMatch + text.length + 24)
-              .clamp(localMatch + text.length, visible.length);
-          if (localMatch > preStart) {
-            quotePrefix = visible.substring(preStart, localMatch);
-          }
-          if (postEnd > localMatch + text.length) {
-            quoteSuffix = visible.substring(localMatch + text.length, postEnd);
-          }
-          resolvedCfi = EpubCfiCodec.encode(
-            spineIndex: widget.page.spineIndex,
-            domPath: slice.textBlock.domPath,
-            charOffset: startCharOffset,
-          );
-          break;
-        }
+      final indent = _sliceIndentChars[i] ?? 0;
+      final maxLen = slice.visibleText.length;
+      final localS = (i == start.sliceIdx ? start.offset : 0).clamp(0, maxLen);
+      final localE = (i == end.sliceIdx ? end.offset : maxLen).clamp(localS, maxLen);
+      if (localE <= localS) continue;
+
+      final boxes = paraRo.getBoxesForSelection(
+        TextSelection(
+          baseOffset: localS + indent,
+          extentOffset: localE + indent,
+        ),
+      );
+      for (final b in boxes) {
+        final boxRect = b.toRect();
+        final topLeft = stackRo.globalToLocal(paraRo.localToGlobal(boxRect.topLeft));
+        rects.add(topLeft & boxRect.size);
       }
     }
 
-    // Fallback: match when selection spans across slice boundaries
-    if (startCharOffset == null) {
-      final buffer = StringBuffer();
-      final starts = <({int bufStart, int globalStart, List<int> domPath})>[];
-      for (final slice in widget.page.slices) {
-        if (slice is NativeTextSlice) {
-          if (buffer.isNotEmpty) buffer.write('\n');
-          starts.add((
-            bufStart: buffer.length,
-            globalStart: slice.textBlock.startCharOffset + slice.localStartChar,
-            domPath: slice.textBlock.domPath,
-          ));
-          buffer.write(slice.visibleText);
-        }
+    setState(() {
+      _highlightRects = rects;
+      _startHandleAnchor = rects.isNotEmpty ? rects.first : null;
+      _endHandleAnchor = rects.isNotEmpty ? rects.last : null;
+    });
+  }
+
+  void _emitSelectionPayload() {
+    final start = _selStart;
+    final end = _selEnd;
+    if (start == null || end == null) return;
+
+    final buf = StringBuffer();
+    NativeTextSlice? firstSlice;
+    NativeTextSlice? lastSlice;
+    var firstLocalOffset = 0;
+    var lastLocalOffset = 0;
+
+    for (var i = start.sliceIdx; i <= end.sliceIdx; i++) {
+      if (i < 0 || i >= widget.page.slices.length) continue;
+      final slice = widget.page.slices[i];
+      if (slice is! NativeTextSlice) continue;
+
+      final maxLen = slice.visibleText.length;
+      final localS = (i == start.sliceIdx ? start.offset : 0).clamp(0, maxLen);
+      final localE = (i == end.sliceIdx ? end.offset : maxLen).clamp(localS, maxLen);
+      if (localE <= localS) continue;
+
+      if (firstSlice == null) {
+        firstSlice = slice;
+        firstLocalOffset = localS;
       }
-      final combined = buffer.toString();
-      final idx = combined.indexOf(text);
-      if (idx >= 0) {
-        for (var i = starts.length - 1; i >= 0; i--) {
-          if (idx >= starts[i].bufStart) {
-            final entry = starts[i];
-            startCharOffset = entry.globalStart + (idx - entry.bufStart);
-            endCharOffset = startCharOffset + text.length;
-            resolvedCfi = EpubCfiCodec.encode(
-              spineIndex: widget.page.spineIndex,
-              domPath: entry.domPath,
-              charOffset: startCharOffset,
-            );
-            break;
-          }
-        }
+      lastSlice = slice;
+      lastLocalOffset = localE;
+
+      final part = slice.visibleText.substring(localS, localE).replaceAll('\uFFFC', '');
+      if (part.isNotEmpty) {
+        if (buf.isNotEmpty) buf.write('\n');
+        buf.write(part);
       }
     }
 
-    final sliceCount = widget.page.slices.length;
-    final sliceFraction = matchedSliceIndex != null && sliceCount > 0
-        ? ((matchedSliceIndex + 0.5) / sliceCount).clamp(0.0, 1.0)
-        : 0.5;
-    final anchorYFraction = _lastPointerYFraction ?? sliceFraction;
+    final text = buf.toString().trim();
+    if (text.isEmpty || firstSlice == null || lastSlice == null) {
+      _resetSelectionState();
+      return;
+    }
+
+    final startCharOffset =
+        firstSlice.textBlock.startCharOffset + firstSlice.localStartChar + firstLocalOffset;
+    final endCharOffset =
+        lastSlice.textBlock.startCharOffset + lastSlice.localStartChar + lastLocalOffset;
+
+    final preStart = (firstLocalOffset - 24).clamp(0, firstLocalOffset);
+    final quotePrefix = firstLocalOffset > preStart
+        ? firstSlice.visibleText.substring(preStart, firstLocalOffset)
+        : null;
+    final postEnd = (lastLocalOffset + 24)
+        .clamp(lastLocalOffset, lastSlice.visibleText.length);
+    final quoteSuffix = postEnd > lastLocalOffset
+        ? lastSlice.visibleText.substring(lastLocalOffset, postEnd)
+        : null;
+
+    final resolvedCfi = EpubCfiCodec.encode(
+      spineIndex: widget.page.spineIndex,
+      domPath: firstSlice.textBlock.domPath,
+      charOffset: startCharOffset,
+    );
+
+    var anchorYFraction = 0.5;
+    final stackRo = _stackKey.currentContext?.findRenderObject();
+    if (_highlightRects.isNotEmpty && stackRo is RenderBox && stackRo.attached) {
+      var unionRect = _highlightRects.first;
+      for (final r in _highlightRects.skip(1)) {
+        unionRect = unionRect.expandToInclude(r);
+      }
+      final globalCenter = stackRo.localToGlobal(unionRect.center);
+      final screenHeight = MediaQuery.sizeOf(context).height;
+      if (screenHeight > 0) {
+        anchorYFraction = (globalCenter.dy / screenHeight).clamp(0.0, 1.0);
+      }
+    }
 
     widget.onSelectionChanged(
       ReaderTextSelection(
         text: text,
         cfi: resolvedCfi,
         chapterIndex: widget.page.spineIndex,
-        startCharOffset: startCharOffset ?? widget.page.startCharOffset,
-        endCharOffset: endCharOffset ??
-            ((startCharOffset ?? widget.page.startCharOffset) + text.length),
+        startCharOffset: startCharOffset,
+        endCharOffset: endCharOffset,
         quotePrefix: quotePrefix,
         quoteSuffix: quoteSuffix,
         anchorYFraction: anchorYFraction,
@@ -198,10 +433,21 @@ class _NativePageContentViewState extends State<NativePageContentView> {
     );
   }
 
-  void _recordPointerY(PointerEvent event) {
-    final screenHeight = MediaQuery.sizeOf(context).height;
-    if (screenHeight <= 0) return;
-    _lastPointerYFraction = (event.position.dy / screenHeight).clamp(0.0, 1.0);
+  void _resetSelectionState({bool notifyListeners = true}) {
+    final had = _hasSelection;
+    _selStart = null;
+    _selEnd = null;
+    _anchorSliceIdx = null;
+    _highlightRects = const [];
+    _startHandleAnchor = null;
+    _endHandleAnchor = null;
+    if (mounted) {
+      setState(() {});
+    }
+    if (notifyListeners && had) {
+      widget.onSelectionActiveChanged?.call(false);
+      widget.onSelectionChanged(null);
+    }
   }
 
   @override
@@ -217,20 +463,96 @@ class _NativePageContentViewState extends State<NativePageContentView> {
       mainAxisSize: MainAxisSize.min,
       children: [
         for (var i = 0; i < widget.page.slices.length; i++)
-          _buildSlice(context, widget.page.slices[i], baseStyle, isFirstOnPage: i == 0),
+          _buildSlice(
+            context,
+            widget.page.slices[i],
+            baseStyle,
+            sliceIndex: i,
+            isFirstOnPage: i == 0,
+          ),
       ],
     );
 
     if (!widget.wrapInSelectionArea) return column;
 
-    return Listener(
+    return GestureDetector(
       behavior: HitTestBehavior.translucent,
-      onPointerDown: _recordPointerY,
-      onPointerMove: _recordPointerY,
-      child: SelectionArea(
-        contextMenuBuilder: (_, _) => const SizedBox.shrink(),
-        onSelectionChanged: _handleSelectionChanged,
-        child: column,
+      onTap: _hasSelection ? _resetSelectionState : null,
+      onLongPressStart: _beginLongPressSelection,
+      onLongPressMoveUpdate: _updateLongPressSelection,
+      onLongPressEnd: (_) => _finishSelectionGesture(),
+      child: Stack(
+        key: _stackKey,
+        clipBehavior: Clip.none,
+        children: [
+          if (_highlightRects.isNotEmpty)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: CustomPaint(
+                  painter: _SelectionHighlightPainter(
+                    rects: _highlightRects,
+                    color: widget.accentColor.withValues(alpha: 0.28),
+                  ),
+                ),
+              ),
+            ),
+          column,
+          if (_startHandleAnchor != null)
+            _buildDragHandle(
+              anchor: _startHandleAnchor!,
+              isStart: true,
+              color: widget.accentColor,
+            ),
+          if (_endHandleAnchor != null)
+            _buildDragHandle(
+              anchor: _endHandleAnchor!,
+              isStart: false,
+              color: widget.accentColor,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDragHandle({
+    required Rect anchor,
+    required bool isStart,
+    required Color color,
+  }) {
+    const hitSize = 44.0;
+    final left = (isStart ? anchor.left : anchor.right) - hitSize / 2;
+    final top = isStart
+        ? anchor.top - hitSize + 8
+        : anchor.bottom - 8;
+
+    return Positioned(
+      left: left,
+      top: top,
+      width: hitSize,
+      height: hitSize,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onPanUpdate: (details) =>
+            _updateHandleDrag(details.globalPosition, isStartHandle: isStart),
+        onPanEnd: (_) => _emitSelectionPayload(),
+        child: Center(
+          child: Container(
+            width: 14,
+            height: 14,
+            decoration: BoxDecoration(
+              color: color,
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white, width: 2),
+              boxShadow: const [
+                BoxShadow(
+                  color: Colors.black38,
+                  blurRadius: 4,
+                  offset: Offset(0, 1),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -239,6 +561,7 @@ class _NativePageContentViewState extends State<NativePageContentView> {
     BuildContext context,
     NativePageSlice slice,
     TextStyle baseStyle, {
+    required int sliceIndex,
     required bool isFirstOnPage,
   }) {
     if (slice is NativeHrSlice) {
@@ -275,7 +598,12 @@ class _NativePageContentViewState extends State<NativePageContentView> {
     }
 
     if (slice is NativeTextSlice) {
-      return _buildTextSlice(slice, baseStyle, isFirstOnPage: isFirstOnPage);
+      return _buildTextSlice(
+        slice,
+        baseStyle,
+        sliceIndex: sliceIndex,
+        isFirstOnPage: isFirstOnPage,
+      );
     }
 
     return const SizedBox.shrink();
@@ -318,6 +646,7 @@ class _NativePageContentViewState extends State<NativePageContentView> {
   Widget _buildTextSlice(
     NativeTextSlice slice,
     TextStyle baseStyle, {
+    required int sliceIndex,
     required bool isFirstOnPage,
   }) {
     final block = slice.textBlock;
@@ -339,7 +668,9 @@ class _NativePageContentViewState extends State<NativePageContentView> {
       textIndent: insets.indent,
     );
 
-    Widget textWidget = Text.rich(span, textAlign: align);
+    final textKey = _sliceTextKeys.putIfAbsent(sliceIndex, () => GlobalKey());
+    _sliceIndentChars[sliceIndex] = insets.indent > 0.0 ? 1 : 0;
+    Widget textWidget = Text.rich(span, key: textKey, textAlign: align);
 
     if (block.isBlockquote) {
       textWidget = Container(
@@ -826,6 +1157,31 @@ class _NativeImageWidgetState extends State<_NativeImageWidget> {
 }
 
 /// Pure-Dart lightweight SVG vector renderer supporting basic shapes and paths.
+class _SelectionHighlightPainter extends CustomPainter {
+  final List<Rect> rects;
+  final Color color;
+
+  const _SelectionHighlightPainter({
+    required this.rects,
+    required this.color,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = color;
+    for (final rect in rects) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect.inflate(1), const Radius.circular(3)),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SelectionHighlightPainter oldDelegate) =>
+      oldDelegate.rects != rects || oldDelegate.color != color;
+}
+
 class _EpubSvgCanvas extends StatelessWidget {
   final String svgMarkup;
 

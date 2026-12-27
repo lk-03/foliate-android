@@ -9,6 +9,7 @@ class ReadingHabits {
   final int longestStreak;
   final String? lastActiveDate;
   final Map<String, int> dailyHistory; // YYYY-MM-DD -> minutes read
+  final Map<String, int> dailyHistorySeconds; // YYYY-MM-DD -> exact seconds read
   final int yearlyGoalBooks;
   final List<String> booksFinishedThisYear; // Book SHA-256 hashes
   final Map<String, List<String>> yearlyFinishedBooks; // Year -> List of Book SHA-256 hashes
@@ -21,6 +22,7 @@ class ReadingHabits {
     this.longestStreak = 0,
     this.lastActiveDate,
     this.dailyHistory = const {},
+    this.dailyHistorySeconds = const {},
     this.yearlyGoalBooks = 12,
     this.booksFinishedThisYear = const [],
     this.yearlyFinishedBooks = const {},
@@ -82,12 +84,16 @@ class ReadingHabits {
 
     final currentDt = now ?? DateTime.now();
     final todayKey = formatDate(currentDt);
-    final previousMinutes = dailyHistory[todayKey] ?? 0;
-    final additionalMinutes = (durationSeconds / 60).ceil();
-    final newTodayMinutes = previousMinutes + additionalMinutes;
+    final previousSeconds = dailyHistorySeconds[todayKey] ??
+        ((dailyHistory[todayKey] ?? 0) * 60);
+    final newTodaySeconds = previousSeconds + durationSeconds;
+    final newTodayMinutes = newTodaySeconds ~/ 60;
 
     final updatedHistory = Map<String, int>.from(dailyHistory);
     updatedHistory[todayKey] = newTodayMinutes;
+
+    final updatedHistorySeconds = Map<String, int>.from(dailyHistorySeconds);
+    updatedHistorySeconds[todayKey] = newTodaySeconds;
 
     // Calculate streak
     int newStreak = currentStreak;
@@ -120,6 +126,7 @@ class ReadingHabits {
       longestStreak: newLongest,
       lastActiveDate: todayKey,
       dailyHistory: updatedHistory,
+      dailyHistorySeconds: updatedHistorySeconds,
       totalReadingSeconds: totalReadingSeconds + durationSeconds,
       totalSessions: totalSessions + 1,
     );
@@ -171,6 +178,7 @@ class ReadingHabits {
     int? longestStreak,
     String? lastActiveDate,
     Map<String, int>? dailyHistory,
+    Map<String, int>? dailyHistorySeconds,
     int? yearlyGoalBooks,
     List<String>? booksFinishedThisYear,
     Map<String, List<String>>? yearlyFinishedBooks,
@@ -183,6 +191,7 @@ class ReadingHabits {
       longestStreak: longestStreak ?? this.longestStreak,
       lastActiveDate: lastActiveDate ?? this.lastActiveDate,
       dailyHistory: dailyHistory ?? this.dailyHistory,
+      dailyHistorySeconds: dailyHistorySeconds ?? this.dailyHistorySeconds,
       yearlyGoalBooks: yearlyGoalBooks ?? this.yearlyGoalBooks,
       booksFinishedThisYear:
           booksFinishedThisYear ?? this.booksFinishedThisYear,
@@ -200,6 +209,8 @@ class ReadingHabits {
       'longestStreak': longestStreak,
       'lastActiveDate': lastActiveDate,
       'dailyHistory': dailyHistory,
+      if (dailyHistorySeconds.isNotEmpty)
+        'dailyHistorySeconds': dailyHistorySeconds,
       'yearlyGoalBooks': yearlyGoalBooks,
       'booksFinishedThisYear': booksFinishedThisYear,
       'yearlyFinishedBooks': yearlyFinishedBooks,
@@ -239,6 +250,13 @@ class ReadingHabits {
       dailyHistory: map['dailyHistory'] != null
           ? Map<String, int>.from(
               (map['dailyHistory'] as Map).map(
+                (k, v) => MapEntry(k.toString(), (v as num).toInt()),
+              ),
+            )
+          : const {},
+      dailyHistorySeconds: map['dailyHistorySeconds'] != null
+          ? Map<String, int>.from(
+              (map['dailyHistorySeconds'] as Map).map(
                 (k, v) => MapEntry(k.toString(), (v as num).toInt()),
               ),
             )

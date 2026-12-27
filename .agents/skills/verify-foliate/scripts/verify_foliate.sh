@@ -106,7 +106,7 @@ run_widget() {
     "$flutter_cmd" test -r expanded test/native_reader_test.dart &&
     "$flutter_cmd" test -r expanded test/reader_engine_test.dart &&
     "$flutter_cmd" test -r expanded test/reader_fallback_test.dart &&
-    "$flutter_cmd" test -r expanded test/desktop_reader_ui_test.dart &&
+    "$flutter_cmd" test -r expanded test/reader_improvements_test.dart &&
     echo "WIDGET_OK"
   } 2>&1 | tee "$log"
   return "${PIPESTATUS[0]}"

@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:io';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
@@ -37,7 +35,9 @@ class ReaderScreen extends StatefulWidget {
   State<ReaderScreen> createState() => _ReaderScreenState();
 }
 
-class _ReaderScreenState extends State<ReaderScreen> {
+class _ReaderScreenState extends State<ReaderScreen>
+    with WidgetsBindingObserver {
+  static const int _maxIdleSeconds = 300;
   late ReaderEngine _engine;
   late final BookProgressRepository _progressRepo;
   int _engineGeneration = 0;
@@ -76,6 +76,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   double _brightness = 1.0;
   String? _currentPageExcerpt;
   DateTime? _lastReadingFlushTime;
+  DateTime _lastInteractionAt = DateTime.now();
   Timer? _readingHeartbeatTimer;
   bool _hasShownCompletionCeremony = false;
   Future<void>? _pendingProgressSave;
@@ -83,13 +84,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // TTS State
   final TtsService _ttsService = TtsService();
   bool _isTtsActive = false;
-
-  // Desktop Side Panel State
-  ReaderSidePanelType _activeSidePanel = ReaderSidePanelType.none;
-  List<Bookmark> _bookmarks = const [];
-  List<Annotation> _annotations = const [];
-  bool _isHoveringBottom = false;
-  bool _isScrubberPopoverOpen = false;
 
   // Engine Watchdog & Error State
   Timer? _watchdogTimer;
@@ -99,9 +93,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   @override
   void initState() {
     super.initState();
-    if (kIsWeb || Platform.isLinux || Platform.isMacOS || Platform.isWindows) {
-      _activeSidePanel = ReaderSidePanelType.toc;
-    }
+    WidgetsBinding.instance.addObserver(this);
     _progressRepo =
         widget.progressRepository ?? SharedPreferencesBookProgressRepository();
     _engine = widget.engine ?? NativeFlutterReaderEngine();
@@ -113,7 +105,35 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _openBookWithCurrentEngine();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _markReaderInteraction();
+      if (_readingHeartbeatTimer == null || !_readingHeartbeatTimer!.isActive) {
+        _startReadingTrackerTimer();
+      }
+      return;
+    }
+
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _flushReadingTime();
+      _readingHeartbeatTimer?.cancel();
+      _readingHeartbeatTimer = null;
+      _lastReadingFlushTime = null;
+    }
+  }
+
+  void _markReaderInteraction() {
+    final now = DateTime.now();
+    _lastInteractionAt = now;
+    _lastReadingFlushTime ??= now;
+  }
+
   void _startReadingTrackerTimer() {
+    _readingHeartbeatTimer?.cancel();
     _lastReadingFlushTime = DateTime.now();
     _readingHeartbeatTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       _flushReadingTime();
@@ -121,11 +141,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _flushReadingTime() {
-    if (_lastReadingFlushTime == null) return;
+    final flushStart = _lastReadingFlushTime;
+    if (flushStart == null) return;
+
     final now = DateTime.now();
-    final elapsedSeconds = now.difference(_lastReadingFlushTime!).inSeconds;
-    _lastReadingFlushTime = now;
-    if (elapsedSeconds > 2) {
+    final idleCutoff = _lastInteractionAt.add(
+      const Duration(seconds: _maxIdleSeconds),
+    );
+    final effectiveEnd = now.isAfter(idleCutoff) ? idleCutoff : now;
+    final elapsedSeconds = effectiveEnd.difference(flushStart).inSeconds;
+    _lastReadingFlushTime = now.isAfter(idleCutoff) ? null : now;
+
+    if (elapsedSeconds >= 1) {
       StorageService.instance.recordReadingTime(
         elapsedSeconds,
         bookHash: widget.book.hash,
@@ -163,6 +190,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _watchdogTimer?.cancel();
     _searchSubscription?.cancel();
     _ttsService.dispose();
@@ -285,6 +313,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
             (prevLoc.cfi != location.cfi ||
                 prevLoc.chapterIndex != location.chapterIndex ||
                 prevLoc.charOffset != location.charOffset);
+        if (didTurnPage) {
+          _markReaderInteraction();
+        }
         setState(() {
           _currentLocation = location;
           if (location.excerpt != null && location.excerpt!.isNotEmpty) {
@@ -400,7 +431,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _progressRepo.getBookSettings(widget.book.hash),
       StorageService.instance.getBookBytes(widget.book),
       _progressRepo.getAnnotations(widget.book.hash),
-      _progressRepo.getBookmarks(widget.book.hash),
       _progressRepo.getProgress(widget.book.hash),
     ]);
     if (!mounted || generation != _engineGeneration) return;
@@ -408,8 +438,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final savedSettings = results[0] as ReaderSettings;
     final bytes = results[1] as Uint8List?;
     final annotations = results[2] as List<Annotation>;
-    final bookmarks = results[3] as List<Bookmark>;
-    final savedProgress = results[4] as BookProgressRecord?;
+    final savedProgress = results[3] as BookProgressRecord?;
 
     final effective = _computeEffectiveSettings(savedSettings);
     _lastEffectiveSettings = effective;
@@ -421,8 +450,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _watchdogTimer?.cancel();
       setState(() {
         _settings = savedSettings;
-        _annotations = annotations;
-        _bookmarks = bookmarks;
         _engineError =
             'Book file could not be found at path: ${widget.book.filePath ?? 'internal storage'}';
       });
@@ -431,13 +458,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
     setState(() {
       _settings = savedSettings;
-      _annotations = annotations;
-      _bookmarks = bookmarks;
     });
 
     final targetCfi = widget.initialCfi ?? savedProgress?.cfi ?? widget.book.cfi;
+    final restoredBook = savedProgress != null && widget.initialCfi == null
+        ? widget.book.copyWith(
+            cfi: savedProgress.cfi ?? widget.book.cfi,
+            chapterIndex: savedProgress.chapterIndex ?? widget.book.chapterIndex,
+            charOffset: savedProgress.charOffset ?? widget.book.charOffset,
+            percentage: savedProgress.percentage,
+          )
+        : widget.book;
     await _engine.openBook(
-      ReaderBookSource(book: widget.book, bytes: bytes),
+      ReaderBookSource(book: restoredBook, bytes: bytes),
       initialCfi: targetCfi,
       initialSettings: effective,
       initialAnnotations: annotations,
@@ -469,12 +502,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final effectiveBottom = (bottomSafe + 56.0).clamp(56.0, 130.0);
     final effectiveSide = (screenWidth * base.margin).clamp(16.0, 64.0);
 
-    final isWide = FoliateLayout.useDesktopChrome(context);
     final shouldTwoPage = FoliateLayout.useTwoPageSpread(
       width: screenWidth,
       height: mediaQuery.size.height,
       twoPagesLandscape: base.twoPagesLandscape,
-      isDesktopChrome: isWide,
+      isDesktopChrome: false,
     );
 
     return base.copyWith(
@@ -514,85 +546,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
   }
 
-  Future<void> _reloadAnnotations() async {
-    final loaded =
-        await _progressRepo.getAnnotations(widget.book.hash);
-    if (mounted) {
-      setState(() => _annotations = loaded);
-    }
-  }
+  void _openTOC() => _showTOCSheet();
 
-  Future<void> _reloadBookmarks() async {
-    final loaded =
-        await _progressRepo.getBookmarks(widget.book.hash);
-    if (mounted) {
-      setState(() => _bookmarks = loaded);
-    }
-  }
+  void _openSearch() => _showSearchSheet();
 
-  void _navigateSection(int delta) {
-    if (_tableOfContents.isEmpty) return;
-    final currentSec = (_currentLocation?.currentSection ?? 1) - 1;
-    final nextSec = (currentSec + delta).clamp(0, _tableOfContents.length - 1);
-    if (nextSec != currentSec) {
-      final href = _tableOfContents[nextSec].href;
-      if (href != null && href.isNotEmpty) {
-        _engine.goToTarget(href);
-      }
-    }
-  }
-
-  void _navigateToFirstSection() {
-    if (_tableOfContents.isEmpty) return;
-    final href = _tableOfContents.first.href;
-    if (href != null && href.isNotEmpty) {
-      _engine.goToTarget(href);
-    }
-  }
-
-  void _navigateToLastSection() {
-    if (_tableOfContents.isEmpty) return;
-    final href = _tableOfContents.last.href;
-    if (href != null && href.isNotEmpty) {
-      _engine.goToTarget(href);
-    }
-  }
-
-  void _openTOC() {
-    if (FoliateLayout.useDesktopChrome(context)) {
-      setState(() {
-        _activeSidePanel = _activeSidePanel == ReaderSidePanelType.toc
-            ? ReaderSidePanelType.none
-            : ReaderSidePanelType.toc;
-      });
-    } else {
-      _showTOCSheet();
-    }
-  }
-
-  void _openSearch() {
-    if (FoliateLayout.useDesktopChrome(context)) {
-      setState(() {
-        _activeSidePanel = _activeSidePanel == ReaderSidePanelType.search
-            ? ReaderSidePanelType.none
-            : ReaderSidePanelType.search;
-      });
-    } else {
-      _showSearchSheet();
-    }
-  }
-
-  void _openAppearance() {
-    if (FoliateLayout.useDesktopChrome(context)) {
-      setState(() {
-        _activeSidePanel = _activeSidePanel == ReaderSidePanelType.appearance
-            ? ReaderSidePanelType.none
-            : ReaderSidePanelType.appearance;
-      });
-    } else {
-      _showAppearanceSheet();
-    }
-  }
+  void _openAppearance() => _showAppearanceSheet();
 
   Future<void> _checkBookmarkStatus() async {
     if (_currentLocation?.cfi == null) return;
@@ -615,7 +573,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
       await _progressRepo.deleteBookmark(widget.book.hash, cfi);
       if (mounted) {
         setState(() => _isBookmarked = false);
-        _reloadBookmarks();
       }
     } else {
       final now = DateTime.now().millisecondsSinceEpoch;
@@ -634,7 +591,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
       await _progressRepo.saveBookmark(bookmark);
       if (mounted) {
         setState(() => _isBookmarked = true);
-        _reloadBookmarks();
       }
     }
   }
@@ -688,14 +644,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return words.take(2).join(' ');
   }
 
-  void _toggleTts() {
-    if (_isTtsActive) {
-      _stopTts();
-    } else {
-      _startTts();
-    }
-  }
-
   Future<void> _showAnnotationEditSheet(String cfi) async {
     _hideControlsTimer?.cancel();
     final annotations =
@@ -727,12 +675,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
         onUpdate: (updated) async {
           await _progressRepo.saveAnnotation(updated);
           await _engine.addAnnotation(updated);
-          _reloadAnnotations();
         },
         onDelete: () async {
           await _progressRepo.deleteAnnotation(widget.book.hash, cfi);
           await _engine.deleteAnnotation(cfi);
-          _reloadAnnotations();
         },
       ),
     ).then((_) => _resetInactivityTimer());
@@ -992,9 +938,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _settings.isDarkMode,
     );
 
-    final isWide = FoliateLayout.useDesktopChrome(context);
-    final showSidePanel =
-        isWide && _activeSidePanel != ReaderSidePanelType.none;
     final isScrollMode =
         _settings.pageAnimationMode == PageAnimationMode.scroll ||
             _settings.pageFlipping == 'vertical';
@@ -1006,24 +949,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
         Positioned.fill(
           child: _engine.buildView(context),
         ),
-
-        // Desktop Open Sidebar Button when sidebar is collapsed
-        if (isWide && !showSidePanel)
-          Positioned(
-            top: 12 + MediaQuery.of(context).padding.top,
-            left: 16,
-            child: IconButton(
-              icon: Icon(
-                Icons.menu_rounded,
-                color: readerFg.withValues(alpha: 0.75),
-                size: 22,
-              ),
-              tooltip: 'Sidebar (Ctrl+T)',
-              onPressed: () {
-                setState(() => _activeSidePanel = ReaderSidePanelType.toc);
-              },
-            ),
-          ),
 
         // In-App Software Brightness Dimming Overlay
         if (_brightness < 1.0)
@@ -1038,8 +963,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           ),
 
         // Scroll Mode Docked Footer (moves chapter + progress together to bottom)
-        if (!isWide &&
-            isScrollMode &&
+        if (isScrollMode &&
             !_showControls &&
             !_isSearchActive &&
             !_isTtsActive)
@@ -1060,8 +984,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           ),
 
         // Minimal Reading Marginalia when controls are hidden (paged mode only)
-        if (!isWide &&
-            !isScrollMode &&
+        if (!isScrollMode &&
             !_showControls &&
             !_isSearchActive &&
             _settings.progressDisplayLocation != ProgressDisplayLocation.topCenter &&
@@ -1085,8 +1008,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           ),
 
         // User-configured Progress Indicator (paged mode only when controls are hidden)
-        if (!isWide &&
-            !isScrollMode &&
+        if (!isScrollMode &&
             !_showControls &&
             !_isSearchActive &&
             !_isTtsActive)
@@ -1114,7 +1036,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           ),
 
         // Unified Mobile Reader Top Bar (when controls are visible)
-        if (!isWide && _showControls && !_isSearchActive)
+        if (_showControls && !_isSearchActive)
           Positioned(
             top: 0,
             left: 0,
@@ -1138,9 +1060,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
             ),
           ),
 
-        // Unified Bottom Page Scrubber Slider (Mobile only)
-        if (!isWide &&
-            _showControls &&
+        // Unified Bottom Page Scrubber Slider
+        if (_showControls &&
             !_isSearchActive &&
             _settings.showPageSlider &&
             !_isTtsActive)
@@ -1170,54 +1091,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
               _resetInactivityTimer();
               _engine.nextPage();
             },
-          ),
-
-        // Desktop Bottom Reading Scrubber
-        if (isWide)
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: AnimatedSlide(
-              offset: (_isHoveringBottom || _isScrubberPopoverOpen)
-                  ? Offset.zero
-                  : const Offset(0, 1.05),
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeOutCubic,
-              child: DesktopReadingScrubber(
-                location: _currentLocation,
-                percentage:
-                    _currentLocation?.percentage ?? widget.book.percentage,
-                toc: _tableOfContents,
-                accentColor: themeAccent,
-                readerFg: readerFg,
-                readerBg: readerBg,
-                isTtsActive: _isTtsActive,
-                onPrevPage: () {
-                  _resetInactivityTimer();
-                  _engine.previousPage();
-                },
-                onNextPage: () {
-                  _resetInactivityTimer();
-                  _engine.nextPage();
-                },
-                onUndo: () => _engine.historyBack(),
-                onRedo: () => _engine.historyForward(),
-                onScrubPercentage: (val) {
-                  _resetInactivityTimer();
-                  _engine.goToPercentage(val);
-                },
-                onToggleTts: _toggleTts,
-                onFirstSection: _navigateToFirstSection,
-                onPrevSection: () => _navigateSection(-1),
-                onNextSection: () => _navigateSection(1),
-                onLastSection: _navigateToLastSection,
-                onLocationSubmitted: (loc) => _engine.goToLocation(loc),
-                onPopoverVisibilityChanged: (isOpen) {
-                  setState(() => _isScrubberPopoverOpen = isOpen);
-                },
-              ),
-            ),
           ),
 
         // Floating Audio Control Bar (TTS Narration)
@@ -1303,7 +1176,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
                     _selectedText = null;
                     _selectedCfi = null;
                   });
-                  _reloadAnnotations();
                 }
               },
               onDismiss: () {
@@ -1349,155 +1221,31 @@ class _ReaderScreenState extends State<ReaderScreen> {
       ],
     );
 
-    final body = showSidePanel
-        ? Row(
-            children: [
-              ReaderSidebarPanel(
-                panelType: _activeSidePanel,
-                book: widget.book,
-                toc: _tableOfContents,
-                currentLocation: _currentLocation,
-                onChapterSelected: (href) {
-                  _resetInactivityTimer();
-                  _engine.goToTarget(href);
-                },
-                searchSectionsNotifier: _searchSectionsNotifier,
-                isSearchingNotifier: _isSearchingNotifier,
-                totalMatchesNotifier: _totalMatchesNotifier,
-                onSearch: _performSearch,
-                onClearSearch: _clearSearch,
-                onSelectSearchMatch: _onSelectSearchMatch,
-                settings: _settings,
-                onSettingsChanged: _applySettings,
-                bookmarks: _bookmarks,
-                onSelectBookmark: (b) {
-                  _resetInactivityTimer();
-                  _engine.goToTarget(b.cfi);
-                },
-                onDeleteBookmark: (b) async {
-                  await _progressRepo
-                      .deleteBookmark(widget.book.hash, b.cfi);
-                  _reloadBookmarks();
-                  _checkBookmarkStatus();
-                },
-                annotations: _annotations,
-                onSelectAnnotation: (ann) {
-                  _resetInactivityTimer();
-                  _engine.goToTarget(ann.cfi);
-                },
-                onDeleteAnnotation: (ann) async {
-                  await _progressRepo
-                      .deleteAnnotation(widget.book.hash, ann.cfi);
-                  await _engine.deleteAnnotation(ann.cfi);
-                  _reloadAnnotations();
-                },
-                onClose: () {
-                  setState(() => _activeSidePanel = ReaderSidePanelType.none);
-                },
-                onBackToLibrary: () => Navigator.of(context).pop(),
-                onPanelTypeChanged: (type) {
-                  setState(() => _activeSidePanel = type);
-                },
-              ),
-              Expanded(child: readerStack),
-            ],
-          )
-        : readerStack;
-
-    final interactiveBody = MouseRegion(
-      onHover: (event) {
-        if (!isWide) return;
-        final screenHeight = MediaQuery.of(context).size.height;
-        final isNearBottom = (screenHeight - event.position.dy) <= 75;
-        if (isNearBottom != _isHoveringBottom) {
-          setState(() => _isHoveringBottom = isNearBottom);
+    return PopScope(
+      canPop: true,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) return;
+        _flushReadingTime();
+        final loc = _currentLocation;
+        if (loc != null) {
+          _pendingProgressSave = _progressRepo.saveProgress(
+            BookProgressRecord(
+              bookHash: widget.book.hash,
+              cfi: loc.cfi,
+              chapterIndex: loc.chapterIndex,
+              charOffset: loc.charOffset,
+              percentage: loc.percentage,
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+          );
         }
       },
-      onExit: (_) {
-        if (_isHoveringBottom) {
-          setState(() => _isHoveringBottom = false);
-        }
-      },
-      child: body,
-    );
-
-    return Shortcuts(
-      shortcuts: FoliateShortcuts.readerShortcuts,
-      child: Actions(
-        actions: <Type, Action<Intent>>{
-          PageForwardIntent: CallbackAction<PageForwardIntent>(
-            onInvoke: (_) {
-              _resetInactivityTimer();
-              _engine.nextPage();
-              return null;
-            },
-          ),
-          PageBackwardIntent: CallbackAction<PageBackwardIntent>(
-            onInvoke: (_) {
-              _resetInactivityTimer();
-              _engine.previousPage();
-              return null;
-            },
-          ),
-          OpenSearchIntent: CallbackAction<OpenSearchIntent>(
-            onInvoke: (_) {
-              _openSearch();
-              return null;
-            },
-          ),
-          OpenTOCIntent: CallbackAction<OpenTOCIntent>(
-            onInvoke: (_) {
-              _openTOC();
-              return null;
-            },
-          ),
-          ToggleBookmarkIntent: CallbackAction<ToggleBookmarkIntent>(
-            onInvoke: (_) {
-              _toggleBookmark();
-              return null;
-            },
-          ),
-          OpenAppearanceIntent: CallbackAction<OpenAppearanceIntent>(
-            onInvoke: (_) {
-              _openAppearance();
-              return null;
-            },
-          ),
-          IncreaseFontSizeIntent: CallbackAction<IncreaseFontSizeIntent>(
-            onInvoke: (_) {
-              final nextSize = (_settings.fontSize + 1.0).clamp(10.0, 48.0);
-              _applySettings(_settings.copyWith(fontSize: nextSize));
-              return null;
-            },
-          ),
-          DecreaseFontSizeIntent: CallbackAction<DecreaseFontSizeIntent>(
-            onInvoke: (_) {
-              final nextSize = (_settings.fontSize - 1.0).clamp(10.0, 48.0);
-              _applySettings(_settings.copyWith(fontSize: nextSize));
-              return null;
-            },
-          ),
-          DismissOrEscapeIntent: CallbackAction<DismissOrEscapeIntent>(
-            onInvoke: (_) {
-              if (_activeSidePanel != ReaderSidePanelType.none) {
-                setState(() => _activeSidePanel = ReaderSidePanelType.none);
-              } else if (_isSearchActive) {
-                _exitSearch();
-              } else if (_showControls) {
-                setState(() => _showControls = false);
-              } else {
-                Navigator.of(context).pop();
-              }
-              return null;
-            },
-          ),
-        },
-        child: Focus(
-          autofocus: true,
-          child: Scaffold(
-            backgroundColor: readerBg,
-            body: interactiveBody,
-          ),
+      child: Scaffold(
+        backgroundColor: readerBg,
+        body: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) => _markReaderInteraction(),
+          child: readerStack,
         ),
       ),
     );

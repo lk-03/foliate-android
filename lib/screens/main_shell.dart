@@ -4,7 +4,6 @@ import '../components/components.dart';
 import '../models/models.dart';
 import '../services/services.dart';
 import '../theme/theme.dart';
-import '../utils/layout_helper.dart';
 import 'annotations_screen.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
@@ -285,7 +284,10 @@ class _MainShellState extends State<MainShell> {
                   initialCfi: annotation.cfi,
                 ),
               ),
-            ).then((_) => _reloadAnnotations());
+            ).then((_) async {
+              await _reloadBooks();
+              await _reloadAnnotations();
+            });
           }
         },
       ),
@@ -299,87 +301,16 @@ class _MainShellState extends State<MainShell> {
     final primaryAccent = Theme.of(context).colorScheme.primary;
     final booksMap = {for (final b in _books) b.hash: b};
     final pages = _buildPages(booksMap);
-    final isWide = FoliateLayout.useDesktopChrome(context);
 
-    return Shortcuts(
-      shortcuts: FoliateShortcuts.shellShortcuts,
-      child: Actions(
-        actions: {
-          NavigateShellTabIntent: CallbackAction<NavigateShellTabIntent>(
-            onInvoke: (intent) => _navigateToPage(intent.tabIndex),
-          ),
-        },
-        child: Focus(
-          autofocus: true,
-          child: isWide
-              ? Scaffold(
-                  backgroundColor: colors.windowBackground,
-                  body: Row(
-                    children: [
-                      // Desktop Libadwaita Navigation Sidebar
-                      _buildDesktopSidebar(colors, primaryAccent),
-                      VerticalDivider(
-                        width: 1,
-                        thickness: 1,
-                        color: colors.border,
-                      ),
-                      // Main Content Area
-                      Expanded(
-                        child: Scaffold(
-                          backgroundColor: colors.windowBackground,
-                          floatingActionButton: _buildImportFab(primaryAccent),
-                          floatingActionButtonLocation:
-                              FloatingActionButtonLocation.endFloat,
-                          appBar: PreferredSize(
-                            preferredSize: const Size.fromHeight(54),
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: colors.headerBar,
-                                border: Border(bottom: BorderSide(color: colors.border)),
-                              ),
-                              child: SafeArea(
-                                bottom: false,
-                                child: Row(
-                                  children: [
-                                    const SizedBox(width: 20),
-                                    Text(
-                                      _currentTitle,
-                                      style: FoliateTypography.of(context).sectionTitle.copyWith(
-                                        color: colors.textPrimary,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          body: Column(
-                            children: [
-                              if (_importProgress != null)
-                                BookImportProgressBanner(
-                                  progress: _importProgress!,
-                                ),
-                              Expanded(
-                                child: pages[
-                                    _currentIndex.clamp(0, pages.length - 1)],
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              : Scaffold(
-                  backgroundColor: colors.windowBackground,
-                  floatingActionButton: _buildImportFab(primaryAccent),
-                  floatingActionButtonLocation:
-                      FloatingActionButtonLocation.endFloat,
-                  // Mobile Top App Bar
-                  appBar: PreferredSize(
-                    preferredSize: const Size.fromHeight(54),
-                    child: Container(
-                      decoration: BoxDecoration(
+    return Scaffold(
+      backgroundColor: colors.windowBackground,
+      floatingActionButton: _buildImportFab(primaryAccent),
+      floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
+      // Mobile Top App Bar
+      appBar: PreferredSize(
+        preferredSize: const Size.fromHeight(54),
+        child: Container(
+          decoration: BoxDecoration(
                         color: colors.headerBar,
                         border: Border(bottom: BorderSide(color: colors.border)),
                       ),
@@ -447,115 +378,8 @@ class _MainShellState extends State<MainShell> {
                     ],
                   ),
 
-                  // Clean 3-tab Bottom Navigation Bar
-                  bottomNavigationBar: _buildStitchBottomBar(colors, primaryAccent),
-                ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildDesktopSidebar(FoliateThemeColors colors, Color primaryAccent) {
-    final typo = FoliateTypography.of(context);
-    final navItems = [
-      (index: 0, label: 'Home', icon: Icons.home_outlined, selectedIcon: Icons.home_rounded),
-      (index: 1, label: 'Library', icon: Icons.auto_stories_outlined, selectedIcon: Icons.auto_stories_rounded),
-      (index: 2, label: 'Highlights', icon: Icons.bookmarks_outlined, selectedIcon: Icons.bookmarks_rounded),
-    ];
-
-    return Container(
-      width: 220,
-      color: colors.headerBar,
-      child: SafeArea(
-        right: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Header / Brand
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
-              child: Row(
-                children: [
-                  AppLogo(size: 30, accentColor: primaryAccent),
-                  const SizedBox(width: 12),
-                  Text(
-                    'Foliate',
-                    style: typo.sectionTitle.copyWith(color: colors.textPrimary),
-                  ),
-                ],
-              ),
-            ),
-
-            // Navigation Items
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                children: navItems.map((item) {
-                  final isSelected = _currentIndex == item.index;
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Material(
-                      color: isSelected
-                          ? primaryAccent.withValues(alpha: 0.16)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(10),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () => _navigateToPage(item.index),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                          child: Row(
-                            children: [
-                              Icon(
-                                isSelected ? item.selectedIcon : item.icon,
-                                size: 20,
-                                color: isSelected ? primaryAccent : colors.textMuted,
-                              ),
-                              const SizedBox(width: 12),
-                              Text(
-                                item.label,
-                                style: typo.body.copyWith(
-                                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                                  color: isSelected ? primaryAccent : colors.textSecondary,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-
-            // Bottom Settings Tile
-            Padding(
-              padding: const EdgeInsets.all(10),
-              child: Material(
-                color: Colors.transparent,
-                child: ListTile(
-                  dense: true,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8)),
-                  leading: const Icon(Icons.settings_outlined, size: 20),
-                  title: Text(
-                    'Settings',
-                    style: typo.body.copyWith(color: colors.textPrimary),
-                  ),
-                  onTap: () => SettingsSheet.show(
-                    context,
-                    onRescan: () async {
-                      await _autoScanLinkedFolders();
-                      await _reloadBooks();
-                    },
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+      // Clean 3-tab Bottom Navigation Bar
+      bottomNavigationBar: _buildStitchBottomBar(colors, primaryAccent),
     );
   }
 

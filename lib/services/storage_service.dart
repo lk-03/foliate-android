@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -28,6 +29,26 @@ class StorageService {
   Directory? _appDocDir;
   Directory? _booksDir;
   Directory? _coversDir;
+  Future<void> _booksWriteQueue = Future<void>.value();
+
+  Future<T> _serializedBooksWrite<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _booksWriteQueue = _booksWriteQueue.catchError((_) {}).then((_) async {
+      try {
+        final result = await action();
+        if (!completer.isCompleted) completer.complete(result);
+      } catch (e, st) {
+        if (!completer.isCompleted) completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<void> _saveBooksRaw(List<Book> books) async {
+    final prefs = await SharedPreferences.getInstance();
+    final rawList = books.map((b) => jsonEncode(b.toMap())).toList();
+    await prefs.setStringList(_booksPrefKey, rawList);
+  }
 
   @visibleForTesting
   void setAppDocDirForTesting(Directory? dir) {
@@ -45,6 +66,14 @@ class StorageService {
       _booksDir = null;
       _coversDir = null;
     }
+  }
+
+  @visibleForTesting
+  void resetForTesting() {
+    _booksWriteQueue = Future<void>.value();
+    _appDocDir = null;
+    _booksDir = null;
+    _coversDir = null;
   }
 
   Future<Directory> get booksDirectory async {
@@ -94,51 +123,52 @@ class StorageService {
   }
 
   /// Persists the complete list of books to SharedPreferences.
-  Future<void> saveBooks(List<Book> books) async {
-    final prefs = await SharedPreferences.getInstance();
-    final rawList = books.map((b) => jsonEncode(b.toMap())).toList();
-    await prefs.setStringList(_booksPrefKey, rawList);
-  }
+  Future<void> saveBooks(List<Book> books) =>
+      _serializedBooksWrite(() => _saveBooksRaw(books));
 
   /// Adds or updates a single book.
-  Future<void> saveBook(Book book) async {
-    final current = await getBooks();
-    final index = current.indexWhere((b) => b.hash == book.hash);
-    if (index >= 0) {
-      current[index] = book;
-    } else {
-      current.add(book);
-    }
-    await saveBooks(current);
+  Future<void> saveBook(Book book) {
+    return _serializedBooksWrite(() async {
+      final current = await getBooks();
+      final index = current.indexWhere((b) => b.hash == book.hash);
+      if (index >= 0) {
+        current[index] = book;
+      } else {
+        current.add(book);
+      }
+      await _saveBooksRaw(current);
+    });
   }
 
   /// Removes a book from the library and cleans up cached storage.
-  Future<void> removeBook(String hash) async {
-    final current = await getBooks();
-    final index = current.indexWhere((b) => b.hash == hash);
-    if (index >= 0) {
-      final book = current[index];
-      current.removeAt(index);
-      await saveBooks(current);
+  Future<void> removeBook(String hash) {
+    return _serializedBooksWrite(() async {
+      final current = await getBooks();
+      final index = current.indexWhere((b) => b.hash == hash);
+      if (index >= 0) {
+        final book = current[index];
+        current.removeAt(index);
+        await _saveBooksRaw(current);
 
-      // Clean up internal files if in internal books dir
-      if (book.filePath != null) {
-        final f = File(book.filePath!);
-        if (f.existsSync() && f.path.contains('/books/')) {
-          try {
-            f.deleteSync();
-          } catch (_) {}
+        // Clean up internal files if in internal books dir
+        if (book.filePath != null) {
+          final f = File(book.filePath!);
+          if (f.existsSync() && f.path.contains('/books/')) {
+            try {
+              f.deleteSync();
+            } catch (_) {}
+          }
+        }
+        if (book.coverUri != null) {
+          final c = File(book.coverUri!);
+          if (c.existsSync()) {
+            try {
+              c.deleteSync();
+            } catch (_) {}
+          }
         }
       }
-      if (book.coverUri != null) {
-        final c = File(book.coverUri!);
-        if (c.existsSync()) {
-          try {
-            c.deleteSync();
-          } catch (_) {}
-        }
-      }
-    }
+    });
   }
 
   /// Updates reading progress for a book by its SHA-256 hash.
@@ -149,54 +179,62 @@ class StorageService {
     int? chapterIndex,
     int? charOffset,
     int? updatedAt,
-  }) async {
-    final current = await getBooks();
-    final index = current.indexWhere((b) => b.hash == hash);
-    if (index >= 0) {
-      final now = updatedAt ?? DateTime.now().millisecondsSinceEpoch;
-      final updated = current[index].copyWith(
-        percentage: percentage,
-        cfi: cfi,
-        chapterIndex: chapterIndex,
-        charOffset: charOffset,
-        lastReadAt: now,
-        updatedAt: now,
-      );
-      current[index] = updated;
-      await saveBooks(current);
-      return updated;
-    }
-    return null;
+  }) {
+    return _serializedBooksWrite(() async {
+      final current = await getBooks();
+      final index = current.indexWhere((b) => b.hash == hash);
+      if (index >= 0) {
+        final now = updatedAt ?? DateTime.now().millisecondsSinceEpoch;
+        final updated = current[index].copyWith(
+          percentage: percentage,
+          cfi: cfi,
+          chapterIndex: chapterIndex,
+          charOffset: charOffset,
+          lastReadAt: now,
+          updatedAt: now,
+        );
+        current[index] = updated;
+        await _saveBooksRaw(current);
+        return updated;
+      }
+      return null;
+    });
   }
 
   /// Toggles favorite status for a book.
-  Future<Book?> toggleFavorite(String hash) async {
-    final current = await getBooks();
-    final index = current.indexWhere((b) => b.hash == hash);
-    if (index >= 0) {
-      final updated = current[index].copyWith(
-        isFavorite: !current[index].isFavorite,
-      );
-      current[index] = updated;
-      await saveBooks(current);
-      return updated;
-    }
-    return null;
+  Future<Book?> toggleFavorite(String hash) {
+    return _serializedBooksWrite(() async {
+      final current = await getBooks();
+      final index = current.indexWhere((b) => b.hash == hash);
+      if (index >= 0) {
+        final updated = current[index].copyWith(
+          isFavorite: !current[index].isFavorite,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        );
+        current[index] = updated;
+        await _saveBooksRaw(current);
+        return updated;
+      }
+      return null;
+    });
   }
 
   /// Toggles pinned status for a book.
-  Future<Book?> togglePinned(String hash) async {
-    final current = await getBooks();
-    final index = current.indexWhere((b) => b.hash == hash);
-    if (index >= 0) {
-      final updated = current[index].copyWith(
-        isPinned: !current[index].isPinned,
-      );
-      current[index] = updated;
-      await saveBooks(current);
-      return updated;
-    }
-    return null;
+  Future<Book?> togglePinned(String hash) {
+    return _serializedBooksWrite(() async {
+      final current = await getBooks();
+      final index = current.indexWhere((b) => b.hash == hash);
+      if (index >= 0) {
+        final updated = current[index].copyWith(
+          isPinned: !current[index].isPinned,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        );
+        current[index] = updated;
+        await _saveBooksRaw(current);
+        return updated;
+      }
+      return null;
+    });
   }
 
   /// Gets all registered linked/watched folder paths.
@@ -537,17 +575,19 @@ class StorageService {
 
     // If bookHash is provided, update book's totalReadingTimeMs and lastReadAt
     if (bookHash != null) {
-      final books = await getBooks();
-      final idx = books.indexWhere((b) => b.hash == bookHash);
-      if (idx >= 0) {
-        final b = books[idx];
-        final newBook = b.copyWith(
-          lastReadAt: DateTime.now().millisecondsSinceEpoch,
-          totalReadingTimeMs: b.totalReadingTimeMs + (durationSeconds * 1000),
-        );
-        books[idx] = newBook;
-        await saveBooks(books);
-      }
+      await _serializedBooksWrite(() async {
+        final books = await getBooks();
+        final idx = books.indexWhere((b) => b.hash == bookHash);
+        if (idx >= 0) {
+          final b = books[idx];
+          final newBook = b.copyWith(
+            lastReadAt: DateTime.now().millisecondsSinceEpoch,
+            totalReadingTimeMs: b.totalReadingTimeMs + (durationSeconds * 1000),
+          );
+          books[idx] = newBook;
+          await _saveBooksRaw(books);
+        }
+      });
     }
 
     return updated;

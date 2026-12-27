@@ -10,6 +10,7 @@ import 'package:foliate/components/components.dart';
 import 'package:foliate/components/dictionary_lookup_sheet.dart';
 import 'package:foliate/models/models.dart';
 import 'package:foliate/reader/native/epub_block_parser.dart';
+import 'package:foliate/reader/native/epub_css_parser.dart';
 import 'package:foliate/reader/native/native_page_view.dart';
 import 'package:foliate/reader/native/native_paginator.dart';
 import 'package:foliate/reader/reader.dart';
@@ -224,8 +225,8 @@ List<int> _buildSyntheticEpub({
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('FoliateLayout OS & form-factor breakpoints', () {
-    test('phone landscape on Android stays in mobile HUD', () {
+  group('FoliateLayout mobile-first breakpoints', () {
+    test('phone landscape and tablets stay in mobile HUD', () {
       expect(
         FoliateLayout.useDesktopChromeForMetrics(
           screenSize: const Size(904, 407),
@@ -236,34 +237,15 @@ void main() {
       );
       expect(
         FoliateLayout.useDesktopChromeForMetrics(
-          screenSize: const Size(896, 414),
-          platform: TargetPlatform.iOS,
-          isWeb: false,
-        ),
-        isFalse,
-      );
-    });
-
-    test('desktop OS and tablets >= 850dp use desktop chrome', () {
-      expect(
-        FoliateLayout.useDesktopChromeForMetrics(
-          screenSize: const Size(1024, 768),
-          platform: TargetPlatform.linux,
-          isWeb: false,
-        ),
-        isTrue,
-      );
-      expect(
-        FoliateLayout.useDesktopChromeForMetrics(
           screenSize: const Size(1024, 768),
           platform: TargetPlatform.android,
           isWeb: false,
         ),
-        isTrue,
+        isFalse,
       );
       expect(
         FoliateLayout.useDesktopChromeForMetrics(
-          screenSize: const Size(849, 768),
+          screenSize: const Size(1024, 768),
           platform: TargetPlatform.linux,
           isWeb: false,
         ),
@@ -271,7 +253,7 @@ void main() {
       );
     });
 
-    test('two-page spread stays independent from desktop chrome', () {
+    test('two-page spread activates only in wide landscape when enabled', () {
       expect(
         FoliateLayout.useTwoPageSpread(
           width: 900,
@@ -754,6 +736,15 @@ void main() {
     testWidgets(
         'MainShell shows static bottom-right FAB on Home/Library and no redundant palette button',
         (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('foliate_mainshell_test_');
+      StorageService.instance.resetForTesting();
+      StorageService.instance.setAppDocDirForTesting(tempDir);
+      addTearDown(() {
+        StorageService.instance.resetForTesting();
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
       SharedPreferences.setMockInitialValues({
         'foliate_first_launch_completed': true,
       });
@@ -889,6 +880,230 @@ void main() {
       final resetA = await storage.resetBookSettingsToDefault('book-a-hash');
       expect(resetA.fontSize, 20.0);
       expect(resetA.fontFamily, 'lora');
+    });
+  });
+
+  group('Reading timer precision, serialized persistence & touch selection', () {
+    test(
+        'ReadingHabits.recordSession accumulates exact seconds without rounding up partial minutes',
+        () {
+      final day = DateTime.now();
+      final dayKey = ReadingHabits.formatDate(day);
+
+      var habits = const ReadingHabits();
+      habits = habits.recordSession(45, now: day);
+      expect(habits.dailyHistorySeconds[dayKey], 45);
+      expect(habits.dailyHistory[dayKey], 0);
+      expect(habits.todayMinutesRead, 0);
+
+      // Adding another 30s crosses 1 minute (75s ~/ 60 == 1 min, not 2 min)
+      habits = habits.recordSession(30, now: day);
+      expect(habits.dailyHistorySeconds[dayKey], 75);
+      expect(habits.dailyHistory[dayKey], 1);
+      expect(habits.todayMinutesRead, 1);
+
+      // Round-trip preserves dailyHistorySeconds
+      final decoded = ReadingHabits.fromMap(habits.toMap());
+      expect(decoded.dailyHistorySeconds[dayKey], 75);
+      expect(decoded.dailyHistory[dayKey], 1);
+    });
+
+    test(
+        'StorageService serializes concurrent progress and reading-time writes without clobbering progress',
+        () async {
+      StorageService.instance.resetForTesting();
+      SharedPreferences.setMockInitialValues({});
+      final storage = StorageService.instance;
+      const book = Book(
+        hash: 'race-book',
+        title: 'Race Book',
+        author: 'Author',
+        percentage: 10.0,
+        cfi: 'epubcfi(/6/2!/4/0)',
+        chapterIndex: 0,
+        charOffset: 0,
+        addedAt: 1000,
+      );
+      await storage.saveBook(book);
+
+      // Fire progress update and reading time update concurrently
+      await Future.wait([
+        storage.updateBookProgress(
+          'race-book',
+          percentage: 68.5,
+          cfi: 'epubcfi(/6/6!/4/120)',
+          chapterIndex: 2,
+          charOffset: 120,
+        ),
+        storage.recordReadingTime(90, bookHash: 'race-book'),
+        storage.togglePinned('race-book'),
+      ]);
+
+      final books = await storage.getBooks();
+      expect(books, hasLength(1));
+      final updated = books.first;
+      expect(updated.percentage, 68.5);
+      expect(updated.cfi, 'epubcfi(/6/6!/4/120)');
+      expect(updated.chapterIndex, 2);
+      expect(updated.charOffset, 120);
+      expect(updated.totalReadingTimeMs, 90000);
+      expect(updated.isPinned, isTrue);
+      expect(updated.updatedAt, greaterThan(0));
+    });
+
+    test(
+        'NativeFlutterReaderEngine.openBook prioritizes initialCfi over stale Book fields',
+        () async {
+      const opf = '''<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Anchor Priority Book</dc:title>
+    <dc:creator>Tester</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="c1"/>
+    <itemref idref="c2"/>
+  </spine>
+</package>''';
+
+      final epubBytes = Uint8List.fromList(
+        _buildSyntheticEpub(
+          opfXml: opf,
+          extraFiles: {
+            'OEBPS/ch1.xhtml': utf8.encode(
+              '<html><body><h1>One</h1><p>First chapter body.</p></body></html>',
+            ),
+            'OEBPS/ch2.xhtml': utf8.encode(
+              '<html><body><h1>Two</h1><p>Second chapter body.</p></body></html>',
+            ),
+          },
+        ),
+      );
+
+      final engine = NativeFlutterReaderEngine();
+      addTearDown(engine.dispose);
+
+      const staleBook = Book(
+        hash: 'anchor-priority-book',
+        title: 'Anchor Priority Book',
+        author: 'Tester',
+        chapterIndex: 0,
+        charOffset: 0,
+        cfi: 'epubcfi(/6/2!/4/0)',
+        addedAt: 1000,
+      );
+
+      await engine.openBook(
+        ReaderBookSource(book: staleBook, bytes: epubBytes),
+        initialCfi: 'epubcfi(/6/4!/4/0)',
+      );
+
+      expect(engine.state, ReaderEngineState.ready);
+      expect(engine.currentLocation?.chapterIndex, 1);
+    });
+
+    testWidgets(
+        'NativePageContentView supports touch-first long-press & drag word selection without SelectionArea',
+        (tester) async {
+      tester.view.physicalSize = const Size(400, 700);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const textBlock = EpubTextBlock(
+        id: 'p-select',
+        domPath: [2],
+        startCharOffset: 0,
+        endCharOffset: 38,
+        tag: 'p',
+        runs: [
+          EpubInlineRun(
+            text: 'Touch selection works seamlessly here.',
+            startCharOffset: 0,
+            endCharOffset: 38,
+          ),
+        ],
+        css: CssStyleRule.empty,
+        plainText: 'Touch selection works seamlessly here.',
+      );
+
+      const page = NativePage(
+        spineIndex: 0,
+        pageIndexInChapter: 0,
+        chapterTitle: 'Selection Chapter',
+        startCharOffset: 0,
+        endCharOffset: 38,
+        cfi: 'epubcfi(/6/2!/4/0)',
+        excerpt: 'Touch selection works seamlessly here.',
+        slices: [
+          NativeTextSlice(
+            block: textBlock,
+            localStartChar: 0,
+            localEndChar: 38,
+            isFirstFragment: true,
+            isLastFragment: true,
+            estimatedHeight: 40,
+          ),
+        ],
+      );
+
+      final activeStates = <bool>[];
+      ReaderTextSelection? latestSelection;
+      var clearEpoch = 0;
+
+      Widget buildSubject() => MaterialApp(
+            theme: AdwaitaTheme.dark(),
+            home: Scaffold(
+              body: SizedBox(
+                width: 360,
+                height: 500,
+                child: NativePageContentView(
+                  page: page,
+                  settings: const ReaderSettings(),
+                  backgroundColor: const Color(0xFF1E1D1B),
+                  foregroundColor: const Color(0xFFF6F5F4),
+                  accentColor: Colors.orange,
+                  annotationsByCfi: const {},
+                  selectionClearEpoch: clearEpoch,
+                  loadAssetBytes: (_) async => null,
+                  onSelectionActiveChanged: activeStates.add,
+                  onSelectionChanged: (sel) => latestSelection = sel,
+                  onAnnotationTap: (_) {},
+                  onLinkTap: (_, _, _) {},
+                ),
+              ),
+            ),
+          );
+
+      await tester.pumpWidget(buildSubject());
+      await tester.pumpAndSettle();
+
+      // Verify SelectionArea is no longer wrapped inside NativePageContentView
+      expect(find.byType(SelectionArea), findsNothing);
+
+      final textOrigin = tester.getTopLeft(find.byType(RichText).first);
+      final gesture = await tester.startGesture(textOrigin + const Offset(10, 10));
+      // Hold past long-press threshold, then drag right across words
+      await tester.pump(const Duration(milliseconds: 600));
+      await gesture.moveBy(const Offset(110, 0));
+      await tester.pump(const Duration(milliseconds: 100));
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      expect(activeStates, contains(true));
+      expect(latestSelection, isNotNull);
+      expect(latestSelection!.text.trim(), isNotEmpty);
+      expect(latestSelection!.anchorYFraction, isNotNull);
+
+      // Clearing selection via selectionClearEpoch unlocks PageView physics
+      clearEpoch = 1;
+      await tester.pumpWidget(buildSubject());
+      await tester.pumpAndSettle();
+      expect(activeStates.last, isFalse);
     });
   });
 }

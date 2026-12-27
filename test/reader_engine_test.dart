@@ -102,10 +102,14 @@ class _FakeReaderEngine implements ReaderEngine {
 
   @override
   Widget buildView(BuildContext context) {
-    return const ColoredBox(
-      key: Key('fake-reader-surface'),
-      color: Color(0xFF1E1D1B),
-      child: Center(child: Text('Fake Engine Viewport')),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _toggleControlsController.add(null),
+      child: const ColoredBox(
+        key: Key('fake-reader-surface'),
+        color: Color(0xFF1E1D1B),
+        child: Center(child: Text('Fake Engine Viewport')),
+      ),
     );
   }
 
@@ -392,6 +396,14 @@ void main() {
       await tester.pump();
 
       expect(find.byKey(const Key('fake-reader-surface')), findsOneWidget);
+
+      // Tap center to open HUD, then open the TOC modal sheet
+      await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.byIcon(Icons.format_list_bulleted_rounded));
+      await tester.pumpAndSettle();
+
       expect(find.text('Chapter 1: Opening'), findsOneWidget);
 
       await tester.tap(find.text('Chapter 2: Middle'));

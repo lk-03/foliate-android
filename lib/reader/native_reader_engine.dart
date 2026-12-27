@@ -61,6 +61,16 @@ class NativeFlutterReaderEngine implements ReaderEngine {
   bool _isTurningPage = false;
   bool _ignorePageChanged = false;
   bool _hasActiveSelection = false;
+  int _selectionClearEpoch = 0;
+  final ValueNotifier<bool> _selectionLockNotifier = ValueNotifier<bool>(false);
+  bool _didInitialScrollRestore = false;
+
+  void _setSelectionActive(bool active) {
+    _hasActiveSelection = active;
+    if (_selectionLockNotifier.value != active) {
+      _selectionLockNotifier.value = active;
+    }
+  }
 
   final Map<String, Annotation> _annotationsByCfi = {};
   String? _activeSearchQuery;
@@ -155,6 +165,7 @@ class NativeFlutterReaderEngine implements ReaderEngine {
     _activeLayouts.clear();
     _pageCache.clear();
     _hasCompletedFullPagination = false;
+    _didInitialScrollRestore = false;
 
     try {
       final loader = await EpubIsolateLoader.open(
@@ -189,11 +200,19 @@ class NativeFlutterReaderEngine implements ReaderEngine {
                 .toList(),
       );
 
-      // Resolve starting anchor: explicit CFI -> structured chapter/offset -> percentage
-      final targetRawCfi = initialCfi ?? source.book.cfi;
+      // Resolve starting anchor: prioritize explicit initialCfi over potentially stale Book fields
+      final hasExplicitCfi =
+          initialCfi != null && initialCfi.trim().isNotEmpty;
+      final targetRawCfi = hasExplicitCfi ? initialCfi : source.book.cfi;
       final hint = BookProgressRecord.parseAnchorHint(targetRawCfi);
-      var targetSpine = source.book.chapterIndex ?? hint.chapterIndex ?? 0;
-      var targetOffset = source.book.charOffset ?? hint.charOffset ?? 0;
+      var targetSpine = (hasExplicitCfi ? hint.chapterIndex : null) ??
+          source.book.chapterIndex ??
+          hint.chapterIndex ??
+          0;
+      var targetOffset = (hasExplicitCfi ? hint.charOffset : null) ??
+          source.book.charOffset ??
+          hint.charOffset ??
+          0;
 
       if (hint.spineRef != null) {
         targetSpine = _findSpineIndexForHref(hint.spineRef!) ?? targetSpine;
@@ -629,6 +648,10 @@ class NativeFlutterReaderEngine implements ReaderEngine {
 
     _currentSpineIndex = targetSpine;
     _currentCharOffset = charOffset;
+    if (_hasActiveSelection) {
+      _selectionClearEpoch++;
+      _setSelectionActive(false);
+    }
     if (layout != null && layout.pages.isNotEmpty) {
       _currentPageInChapter = explicitPageInChapter != null
           ? explicitPageInChapter.clamp(0, layout.pages.length - 1)
@@ -952,9 +975,12 @@ class NativeFlutterReaderEngine implements ReaderEngine {
 
   @override
   Future<void> clearSelection() async {
+    _selectionClearEpoch++;
+    _setSelectionActive(false);
     if (!_selectionController.isClosed) {
       _selectionController.add(null);
     }
+    _notifyRender();
   }
 
   @override
@@ -1123,9 +1149,17 @@ class NativeFlutterReaderEngine implements ReaderEngine {
             if (_parsedChapters.containsKey(_currentSpineIndex)) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (_state != ReaderEngineState.disposed) {
-                  _ensureChapterLayout(_currentSpineIndex, nextSize);
+                  final layout =
+                      _ensureChapterLayout(_currentSpineIndex, nextSize);
+                  if (layout != null && layout.pages.isNotEmpty) {
+                    _currentPageInChapter = _findPageIndexForCharOffset(
+                      layout,
+                      _currentCharOffset,
+                    );
+                  }
                   _hasCompletedFullPagination = false;
                   _syncPageControllersPreservingAttached();
+                  _syncVerticalScrollToCurrentPage();
                   _notifyRender();
                   unawaited(
                     _runProgressivePagination(++_sessionGeneration, nextSize),
@@ -1263,29 +1297,33 @@ class NativeFlutterReaderEngine implements ReaderEngine {
           onPreviousPage: () => previousPage(),
           onNextPage: () => nextPage(),
           onToggleHud: () => _toggleControlsController.add(null),
-          child: PageView.builder(
-            controller: _singlePageController,
-            itemCount: pages.length,
-            physics: _settings.pageAnimationMode == PageAnimationMode.none
-                ? const NeverScrollableScrollPhysics()
-                : const ClampingScrollPhysics(),
-            onPageChanged: (idx) {
-              if (_ignorePageChanged) return;
-              final target = pages[idx];
-              _currentSpineIndex = target.spineIndex;
-              _currentPageInChapter = target.pageIndexInChapter;
-              _emitCurrentLocation();
-            },
-            itemBuilder: (context, idx) => _buildSinglePageFrame(
-              context: context,
-              page: pages[idx],
-              readerBg: readerBg,
-              readerFg: readerFg,
-              accent: accent,
-              topPad: topPad,
-              bottomPad: bottomPad,
-              hMargin: hMargin,
-              wrapInSelectionArea: true,
+          child: ValueListenableBuilder<bool>(
+            valueListenable: _selectionLockNotifier,
+            builder: (context, isSelecting, _) => PageView.builder(
+              controller: _singlePageController,
+              itemCount: pages.length,
+              physics: isSelecting ||
+                      _settings.pageAnimationMode == PageAnimationMode.none
+                  ? const NeverScrollableScrollPhysics()
+                  : const ClampingScrollPhysics(),
+              onPageChanged: (idx) {
+                if (_ignorePageChanged) return;
+                final target = pages[idx];
+                _currentSpineIndex = target.spineIndex;
+                _currentPageInChapter = target.pageIndexInChapter;
+                _emitCurrentLocation();
+              },
+              itemBuilder: (context, idx) => _buildSinglePageFrame(
+                context: context,
+                page: pages[idx],
+                readerBg: readerBg,
+                readerFg: readerFg,
+                accent: accent,
+                topPad: topPad,
+                bottomPad: bottomPad,
+                hMargin: hMargin,
+                wrapInSelectionArea: true,
+              ),
             ),
           ),
         ),
@@ -1477,6 +1515,23 @@ class NativeFlutterReaderEngine implements ReaderEngine {
     );
   }
 
+  void _syncVerticalScrollToCurrentPage() {
+    if (_settings.pageAnimationMode != PageAnimationMode.scroll &&
+        _settings.pageFlipping != 'vertical') {
+      return;
+    }
+    if (!_verticalScrollController.hasClients) return;
+    final flat = _flattenedPages();
+    if (flat.length <= 1) return;
+    final globalIdx =
+        _globalIndexFor(_currentSpineIndex, _currentPageInChapter, flat);
+    final maxExtent = _verticalScrollController.position.maxScrollExtent;
+    if (maxExtent <= 0) return;
+    final targetOffset =
+        (maxExtent * (globalIdx / (flat.length - 1))).clamp(0.0, maxExtent);
+    _verticalScrollController.jumpTo(targetOffset);
+  }
+
   Widget _buildVerticalScrollViewport({
     required BuildContext context,
     required List<NativePage> pages,
@@ -1493,6 +1548,15 @@ class NativeFlutterReaderEngine implements ReaderEngine {
     final viewportBottomMargin = _isWideViewport
         ? 16.0
         : media.bottom + ScrollModeMarginaliaFooter.barHeight + 4.0;
+
+    if (!_didInitialScrollRestore && pages.length > 1) {
+      _didInitialScrollRestore = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_state != ReaderEngineState.disposed) {
+          _syncVerticalScrollToCurrentPage();
+        }
+      });
+    }
 
     return ReaderTapZoneOverlay(
       enableSwipe: false,
@@ -1523,36 +1587,46 @@ class NativeFlutterReaderEngine implements ReaderEngine {
             }
             return false;
           },
-          child: ListView.builder(
-            controller: _verticalScrollController,
-            padding: EdgeInsets.only(
-              top: 12,
-              bottom: 24,
-              left: hMargin,
-              right: hMargin,
-            ),
-            itemCount: pages.length,
-            itemBuilder: (context, idx) => Padding(
-              padding: const EdgeInsets.only(bottom: 18),
-              child: NativePageContentView(
-                page: pages[idx],
-                settings: _settings,
-                backgroundColor: readerBg,
-                foregroundColor: readerFg,
-                accentColor: accent,
-                annotationsByCfi: _annotationsByCfi,
-                activeSearchQuery: _activeSearchQuery,
-                searchMatchCase: _searchMatchCase,
-                highlightedTtsBlockId: _highlightedTtsBlockId,
-                loadAssetBytes: (p) =>
-                    _loader?.loadAssetBytes(p) ?? Future.value(null),
-                onSelectionChanged: (sel) => _selectionController.add(sel),
-                onAnnotationTap: (cfi) => _annotationTapController.add(cfi),
-                onLinkTap: (href, kind, sIdx) =>
-                    _handleLinkTap(context, href, kind, sIdx),
+            child: ValueListenableBuilder<bool>(
+              valueListenable: _selectionLockNotifier,
+              builder: (context, isSelecting, _) => ListView.builder(
+                controller: _verticalScrollController,
+                physics:
+                    isSelecting ? const NeverScrollableScrollPhysics() : null,
+                padding: EdgeInsets.only(
+                  top: 12,
+                  bottom: 24,
+                  left: hMargin,
+                  right: hMargin,
+                ),
+                itemCount: pages.length,
+                itemBuilder: (context, idx) => Padding(
+                  padding: const EdgeInsets.only(bottom: 18),
+                  child: NativePageContentView(
+                    page: pages[idx],
+                    settings: _settings,
+                    backgroundColor: readerBg,
+                    foregroundColor: readerFg,
+                    accentColor: accent,
+                    annotationsByCfi: _annotationsByCfi,
+                    activeSearchQuery: _activeSearchQuery,
+                    searchMatchCase: _searchMatchCase,
+                    highlightedTtsBlockId: _highlightedTtsBlockId,
+                    loadAssetBytes: (p) =>
+                        _loader?.loadAssetBytes(p) ?? Future.value(null),
+                    selectionClearEpoch: _selectionClearEpoch,
+                    onSelectionActiveChanged: _setSelectionActive,
+                    onSelectionChanged: (sel) {
+                      _setSelectionActive(sel != null && sel.text.isNotEmpty);
+                      _selectionController.add(sel);
+                    },
+                    onAnnotationTap: (cfi) => _annotationTapController.add(cfi),
+                    onLinkTap: (href, kind, sIdx) =>
+                        _handleLinkTap(context, href, kind, sIdx),
+                  ),
+                ),
               ),
             ),
-          ),
         ),
       ),
     );
@@ -1598,8 +1672,10 @@ class NativeFlutterReaderEngine implements ReaderEngine {
                     highlightedTtsBlockId: _highlightedTtsBlockId,
                     loadAssetBytes: (p) =>
                         _loader?.loadAssetBytes(p) ?? Future.value(null),
+                    selectionClearEpoch: _selectionClearEpoch,
+                    onSelectionActiveChanged: _setSelectionActive,
                     onSelectionChanged: (sel) {
-                      _hasActiveSelection = sel != null && sel.text.isNotEmpty;
+                      _setSelectionActive(sel != null && sel.text.isNotEmpty);
                       _selectionController.add(sel);
                     },
                     onAnnotationTap: (cfi) => _annotationTapController.add(cfi),
@@ -1740,6 +1816,7 @@ class NativeFlutterReaderEngine implements ReaderEngine {
     _singlePageController?.dispose();
     _spreadPageController?.dispose();
     _verticalScrollController.dispose();
+    _selectionLockNotifier.dispose();
     _renderVersion.dispose();
     await Future.wait([
       _stateController.close(),

@@ -21,7 +21,6 @@ This checklist documents what is already ready in Foliate and what remains to be
 - [ ] Decide **metadata-only sync** (sync progress, highlights, bookmarks, settings, habits; auto-bind when matching EPUB `sha256` exists locally) vs. **EPUB + cover blob sync**.
 - [ ] Finalize Android `applicationId` and release keystore signing config in `android/app/build.gradle.kts`, and register release/debug SHA-1 & SHA-256 fingerprints in Google Cloud Console.
 - [ ] Add OAuth redirect / App Link `<intent-filter>` in `android/app/src/main/AndroidManifest.xml` if using PKCE web OAuth flows.
-- [ ] Plan Linux Desktop OAuth PKCE loopback support (e.g., `url_launcher` + localhost callback) if syncing between Android and Linux.
 
 ### 2. Sync Models, Timestamps & Conflict Resolution
 - [ ] Add deletion tombstones (`deletedAt` + pending-deletes outbox) to `StorageService` for `removeBook`, `deleteAnnotation`, and `deleteBookmark` so offline deletes are not resurrected across devices.

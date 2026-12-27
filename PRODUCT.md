@@ -8,7 +8,7 @@ android
 
 ## Users
 
-Dedicated digital-book readers on Android phones and tablets (with Linux desktop as a secondary reading environment) who build personal EPUB collections, read offline across sessions, annotate passages, and want their reading state ready for future cross-device sync without losing local ownership.
+Dedicated digital-book readers on Android phones and tablets who build personal EPUB collections, read offline across sessions, annotate passages, and want their reading state ready for future cross-device sync without losing local ownership.
 
 ## Product Purpose
 
@@ -20,8 +20,7 @@ A local-first, cross-device sync-oriented EPUB reader uniting SHA-256 content-ad
 
 ## Operating Context
 
-- **Primary device**: Android smartphones/tablets (e.g., portrait single-column mobile reading, scoped/folder storage sync such as `/storage/emulated/0/Books`).
-- **Secondary environment**: Linux desktop (landscape two-page spread and docked sidebar workflows).
+- **Primary device**: Android smartphones and tablets (portrait single-column and landscape two-page spread reading, scoped/folder storage sync such as `/storage/emulated/0/Books`).
 - **Core user workflows**: Navigating the 3-tab app shell (`Home`, `Library`, `Highlights`); importing local `.epub` files or linking auto-synced folders; reading offline with highlights (`chapterIndex` + `charOffset` + `epubcfi(...)`), bookmarks, in-book search, and TTS; resuming progress seamlessly across engines and future sync targets.
 
 ## Capabilities and Constraints
@@ -54,5 +53,5 @@ A local-first, cross-device sync-oriented EPUB reader uniting SHA-256 content-ad
 
 ## Accessibility & Inclusion
 
-- Supports system text scaling and configurable reader typography (size, line height, weight, justification, margins), dark/light themes, Reduced Animation toggle, and keyboard shortcuts on wide/desktop layouts.
+- Supports system text scaling and configurable reader typography (size, line height, weight, justification, margins), dark/light themes, and Reduced Animation toggle.
 - WCAG AA (>= 4.5:1) contrast enforced across reading surface foregrounds and link accents; 48dp Android touch-target sizing and screen-reader semantics remain active improvement areas identified in source audits.
